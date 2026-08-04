@@ -107,6 +107,32 @@ Workarounds, in order of preference:
 
 `DS4_CUDA_NO_DERIVED_WEIGHTS=1` does *not* rescue full residency — it still OOMs.
 
+### GLM 5.2 on CUDA + SSD streaming produces garbage (2026-08-04)
+
+**Do not use GLM on gpu1.** It is an unvalidated combination and it is broken.
+
+`QA_BEFORE_RELEASES.md` section 6 validates GLM as: Q2 GGUFs on a **512 GB Metal**
+machine, and **resident** Q2 on an **eight-GPU CUDA** host. GLM + CUDA + `--ssd-streaming`
+appears nowhere in that matrix. gpu1 is a single GPU with 121 GB unified, and the smallest
+GLM the CUDA routed-MoE kernel accepts (Q2_K, type 10) is 262 GB, so residency is
+impossible and streaming is the only option.
+
+Result: prefill succeeds, decode emits token soup. Ruled out by experiment, all still garbage:
+
+| Varied | Values tried |
+|---|---|
+| weight cache | 12 / 24 / 48 GB, and `DS4_CUDA_DIRECT_MODEL=1` (no cache at all) |
+| expert cache | 12 GB (thrashing warning) and 30 GB (2088 experts vs 608 needed, no warning) |
+| sampling | default temp 1.0, and `--temp 0` greedy |
+| synchronisation | `DS4_GLM_STREAMING_{PREFILL,DECODE}_SYNC_EACH_LAYER=1` |
+
+Control: DeepSeek + CUDA + `--ssd-streaming` produces coherent output on the same box, so
+streaming itself is sound -- the defect is specific to GLM on CUDA.
+
+The 211 GB IQ2_XXS GLM is a separate dead end: its routed experts are IQ2_XXS (type 16)
+and the CUDA kernel accepts only Q2_K, so it fails prefill outright (see PR #683). It has
+been offloaded to `loq:/mnt/seagate1/gguf/`.
+
 ### Agent can loop forever inside an unterminated tool block
 
 Observed with the 2-bit IQ2_XXS quant: the model announces a command, enters the DSML
