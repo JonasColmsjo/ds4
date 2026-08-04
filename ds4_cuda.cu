@@ -29079,6 +29079,39 @@ extern "C" int ds4_gpu_glm_routed_moe_batch_tensor(
             "glm_down_exps");
     if (!gw || !uw || !dw) return 0;
 
+    /* Diagnostic: report what CUDA thinks these expert pointers are.  This path
+     * asks for all n_total_expert experts as one contiguous span, which SSD
+     * streaming can never satisfy, and the single-GPU resolver answers a miss
+     * with an unregistered host pointer rather than NULL.  A kernel dereferencing
+     * that reads memory the model was never written into. */
+    if (getenv("DS4_GLM_VERIFY_EXPERT_PTR") != NULL) {
+        static int reported = 0;
+        if (!reported) {
+            reported = 1;
+            const char *names[3] = {"gate", "up", "down"};
+            const char *ptrs[3] = {gw, uw, dw};
+            for (int i = 0; i < 3; i++) {
+                cudaPointerAttributes attr;
+                memset(&attr, 0, sizeof(attr));
+                const cudaError_t e = cudaPointerGetAttributes(&attr, ptrs[i]);
+                const char *kind = "?";
+                if (e != cudaSuccess) kind = "query-failed";
+                else if (attr.type == cudaMemoryTypeUnregistered) kind = "UNREGISTERED HOST";
+                else if (attr.type == cudaMemoryTypeHost) kind = "pinned host";
+                else if (attr.type == cudaMemoryTypeDevice) kind = "device";
+                else if (attr.type == cudaMemoryTypeManaged) kind = "managed";
+                fprintf(stderr,
+                        "ds4: GLM expert ptr %s layer=%u -> %s (span %.2f GiB)\n",
+                        names[i], layer_index, kind,
+                        (double)((uint64_t)n_total_expert *
+                                 (i == 2 ? down_expert_bytes : gate_expert_bytes)) /
+                                1073741824.0);
+            }
+            (void)cudaGetLastError();
+            fflush(stderr);
+        }
+    }
+
     /* Stage 1: quantize x rows to q8_K (existing kernel). */
     const uint32_t xq_blocks = expert_in_dim / 256u;
     const uint32_t midq_blocks = expert_mid_dim / 256u;
