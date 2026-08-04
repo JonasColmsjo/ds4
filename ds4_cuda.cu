@@ -1853,7 +1853,13 @@ static void cuda_model_load_progress_reset(void) {
     g_model_load_progress_tty = 0;
 }
 
+/* Defined with the rest of the cache-budget logic, below. */
+static void cuda_model_cache_growth_warn(uint64_t cached_bytes);
+
 static void cuda_model_load_progress_note(uint64_t cached_bytes) {
+    /* Independent of the progress display, which is silenced by
+     * DS4_CUDA_WEIGHT_CACHE_VERBOSE and would hide the warning with it. */
+    cuda_model_cache_growth_warn(cached_bytes);
     if (!cuda_model_load_progress_enabled()) return;
 
     const double now = cuda_wall_sec();
@@ -2281,6 +2287,45 @@ static int cuda_model_copy_to_device_streamed(
     return 1;
 }
 
+/* Total memory of the current device.  On an integrated GPU this is the
+ * machine's RAM, because device allocations come out of the same pool the
+ * operating system is living in. */
+static uint64_t cuda_device_total_bytes(int *out_integrated) {
+    if (out_integrated) *out_integrated = 0;
+    int device = 0;
+    if (cudaGetDevice(&device) != cudaSuccess) return 0;
+    int integrated = 0;
+    if (cudaDeviceGetAttribute(&integrated, cudaDevAttrIntegrated, device) == cudaSuccess &&
+        out_integrated) {
+        *out_integrated = integrated;
+    }
+    size_t free_b = 0, total_b = 0;
+    if (cudaMemGetInfo(&free_b, &total_b) != cudaSuccess) return 0;
+    return (uint64_t)total_b;
+}
+
+/* An unbounded weight cache is survivable on a discrete GPU: it stops when VRAM
+ * runs out and the allocation fails cleanly.  On an integrated GPU there is no
+ * such backstop -- the cache grows into system RAM until the OOM killer fires,
+ * and on a machine large enough to be interesting that means the host wedges
+ * hard enough to need a power cycle.  Say so, once, and name the way out. */
+static void cuda_model_cache_unbounded_notice(void) {
+    static int warned = 0;
+    if (warned) return;
+    warned = 1;
+    int integrated = 0;
+    const uint64_t total = cuda_device_total_bytes(&integrated);
+    if (!integrated) return;
+    fprintf(stderr,
+            "ds4: CUDA weight cache is unbounded (DS4_CUDA_WEIGHT_CACHE_LIMIT_GB is unset)\n"
+            "ds4:   this device shares memory with the host (%.1f GiB total), so the cache\n"
+            "ds4:   can consume system RAM until the OOM killer intervenes\n"
+            "ds4:   set DS4_CUDA_WEIGHT_CACHE_LIMIT_GB=<N> to bound it; weights past the\n"
+            "ds4:   budget are read from the mapped model instead of being copied\n",
+            (double)total / 1073741824.0);
+    fflush(stderr);
+}
+
 static uint64_t cuda_model_cache_limit_bytes(void) {
     uint64_t gb = 0;
     const char *env = getenv("DS4_CUDA_WEIGHT_CACHE_LIMIT_GB");
@@ -2289,8 +2334,30 @@ static uint64_t cuda_model_cache_limit_bytes(void) {
         unsigned long long v = strtoull(env, &end, 10);
         if (end != env) gb = (uint64_t)v;
     }
-    if (gb == 0) return UINT64_MAX;
+    if (gb == 0) {
+        cuda_model_cache_unbounded_notice();
+        return UINT64_MAX;
+    }
     return gb * 1073741824ull;
+}
+
+/* Second line of defence: an unbounded cache that is actually eating the
+ * machine says so while there is still time to react. */
+static void cuda_model_cache_growth_warn(uint64_t cached_bytes) {
+    if (getenv("DS4_CUDA_WEIGHT_CACHE_LIMIT_GB") != NULL) return;
+    static uint64_t next_warn = 0;
+    int integrated = 0;
+    const uint64_t total = cuda_device_total_bytes(&integrated);
+    if (!integrated || total == 0) return;
+    if (next_warn == 0) next_warn = total / 4;
+    if (cached_bytes < next_warn) return;
+    fprintf(stderr,
+            "ds4: WARNING CUDA weight cache has reached %.2f GiB of %.1f GiB host memory "
+            "and is unbounded; set DS4_CUDA_WEIGHT_CACHE_LIMIT_GB to cap it\n",
+            (double)cached_bytes / 1073741824.0,
+            (double)total / 1073741824.0);
+    fflush(stderr);
+    next_warn = cached_bytes + total / 8;
 }
 
 static uint64_t cuda_model_arena_chunk_bytes(uint64_t need) {
