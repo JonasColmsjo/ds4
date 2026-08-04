@@ -4,15 +4,59 @@ Gizur's patched fork of [antirez/ds4](https://github.com/antirez/ds4) ("DwarfSta
 single-file CUDA/Metal inference engine we run on **gpu1** (DGX Spark, NVIDIA GB10,
 121 GB unified memory).
 
-Upstream is tracked as the `upstream` remote. Our work lives on **`gizur-patches`**;
-keep it rebased on upstream `main` rather than merging, so patches stay reviewable and
-easy to submit back.
+**This file is internal.** It lives on `gizur-patches` and must never reach a PR branch.
+
+## Repo topology
+
+This laptop checkout is the only place ds4 is edited. Three remotes, three jobs:
+
+| Remote | Points at | Job |
+|---|---|---|
+| `origin` | CodeCommit `gizur-csec-ds4` | our long-lived patches; what gpu1 deploys from |
+| `github` | `JonasColmsjo/ds4` (via the `github-jonas` ssh alias) | public, PR branches only |
+| `upstream` | `antirez/ds4` | fetch-only; the rebase base |
+
+`gpu1:~/repos/ds4` tracks `origin/gizur-patches` and is a **pure consumer** — pull and
+build, never edit. It used to be a plain upstream clone carrying our patch as an
+uncommitted edit kept in sync by `scp`; that silently drifted (a comment fix reached the
+PR but not gpu1), which is why it now tracks the branch.
+
+The `github` remote must use the `github-jonas` ssh alias. A bare `github.com` URL picks
+up `~/.ssh/id_rsa`, which authenticates as `meman987` and is refused by the fork.
+
+## Two kinds of branch
+
+**`gizur-patches`** is the integration branch: everything we actually run, including
+things that must never go upstream (this file, host-specific notes, local-only tweaks).
+Keep it **rebased** on upstream, never merged — when one of our patches lands upstream,
+the duplicate commit then drops out of the rebase by itself.
 
 ```bash
-git fetch upstream && git rebase upstream/main
+git checkout gizur-patches && git fetch upstream && git rebase upstream/main
 ```
 
-## Build
+**PR branches** are cut fresh from `upstream/main` and carry *only* the upstreamable
+change. Pushing `gizur-patches` at antirez would ship him our internal docs.
+
+## Creating a PR
+
+```bash
+git fetch upstream
+git checkout -b <topic> upstream/main
+git checkout gizur-patches -- <only the files that should go upstream>
+git commit            # message ends at Co-Authored-By; no claude.ai session URL
+git push -u github <topic>
+gh pr create --repo antirez/ds4 --base main --head JonasColmsjo:<topic> \
+             --title "..." --body-file <file>
+```
+
+`gh` must be authenticated as **JonasColmsjo** (`gh auth status`) — the PR head lives on
+that fork, so a `meman987` token cannot open it.
+
+Before submitting: build it (below), exercise the change on gpu1, and put the evidence in
+the PR body. Keep the diff minimal — PR #680 was one commit touching one file.
+
+## Build and deploy
 
 **Always `make cuda-spark`** (sm_121 / compute_121a) — plain `make` builds the wrong
 arch for GB10.
@@ -21,8 +65,11 @@ arch for GB10.
 make cuda-spark          # ds4, ds4-server, ds4-bench, ds4-eval, ds4-agent
 ```
 
-Deploy is push-based: build on gpu1 from a pushed checkout, never edit in place on the
-host. The live checkout is `gpu1:~/repos/ds4`.
+From `gizur-host-setup`, one command pushes `gizur-patches` and rebuilds on gpu1:
+
+```bash
+just ds4 deploy
+```
 
 ## Our patches
 
@@ -90,6 +137,6 @@ size does not.
 ## Related
 
 - `gizur-host-setup/scripts/ds4_analyze.py` — session runner with report-first prompting,
-  tool-call budget, watchdog and stall detection (`just ds4-analyze`)
+  tool-call budget, watchdog and stall detection (`just ds4 analyze`)
 - `gizur-llm-distill/prompts/re-driver-analysis.md` — distilled RE procedure passed via `-sys`
 - `gizur-host-setup/CLAUDE.md` — gpu1 operational notes (residency, sandboxing, throughput)
