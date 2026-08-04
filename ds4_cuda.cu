@@ -1268,7 +1268,29 @@ static const char *cuda_resolve_weight_ptr(const void *model_map,
                                             int logical_tier,
                                             const char *label) {
     if (g_n_gpus <= 1) {
-        return cuda_model_range_ptr(model_map, offset, bytes, label);
+        const char *p = cuda_model_range_ptr(model_map, offset, bytes, label);
+        /* A weight that is not device memory was never populated: the kernel
+         * will read whatever happens to be mapped there. Report it rather than
+         * letting it surface as wrong output. */
+        if (p && getenv("DS4_CUDA_VERIFY_WEIGHT_PTR") != NULL) {
+            cudaPointerAttributes pa;
+            memset(&pa, 0, sizeof(pa));
+            const cudaError_t e = cudaPointerGetAttributes(&pa, p);
+            if (e != cudaSuccess || pa.type != cudaMemoryTypeDevice) {
+                static int shown = 0;
+                if (shown < 12) {
+                    shown++;
+                    fprintf(stderr,
+                            "ds4: WEIGHT NOT ON DEVICE label=%s bytes=%.2f MiB "
+                            "(type=%d)\n",
+                            label ? label : "?", (double)bytes / 1048576.0,
+                            e == cudaSuccess ? (int)pa.type : -1);
+                    fflush(stderr);
+                }
+            }
+            (void)cudaGetLastError();
+        }
+        return p;
     }
     if (g_support_host_base && model_map == g_support_host_base) {
         offset += g_support_offset_bias;
@@ -29089,6 +29111,12 @@ static int glm_routed_moe_finish_batch(
                    "glm routed moe local output copy");
 }
 
+/* Defined later in this file. */
+extern "C" int ds4_gpu_glm_stream_expert_cache_begin_selected_load_tensor(
+        const ds4_gpu_stream_expert_table *table,
+        const ds4_gpu_tensor              *selected,
+        uint32_t                           n_selected);
+
 extern "C" int ds4_gpu_glm_routed_moe_batch_tensor(
         ds4_gpu_tensor       *out,
         ds4_gpu_tensor       *mid,
@@ -29117,7 +29145,7 @@ extern "C" int ds4_gpu_glm_routed_moe_batch_tensor(
         const ds4_gpu_tensor *x,
         uint32_t                n_tokens,
         uint32_t                mid_token_stride) {
-    (void)layer_index; (void)n_total_expert;
+    (void)layer_index;
     if (!out || !mid || !x || !selected || !weights || !model_map ||
         n_tokens == 0 || n_expert == 0 ||
         (expert_in_dim & 255u) != 0u || (expert_mid_dim & 255u) != 0u) {
@@ -29135,15 +29163,73 @@ extern "C" int ds4_gpu_glm_routed_moe_batch_tensor(
         return 0;
     }
     const int logical_tier = cuda_current_tier();
-    const char *gw = (const char *)cuda_resolve_weight_ptr(model_map,
-            gate_offset, (uint64_t)256 * gate_expert_bytes, logical_tier,
-            "glm_gate_exps");
-    const char *uw = (const char *)cuda_resolve_weight_ptr(model_map,
-            up_offset, (uint64_t)256 * up_expert_bytes, logical_tier,
-            "glm_up_exps");
-    const char *dw = (const char *)cuda_resolve_weight_ptr(model_map,
-            down_offset, (uint64_t)256 * down_expert_bytes, logical_tier,
-            "glm_down_exps");
+    /* Under SSD streaming the full n_total_expert span is never resident, and
+     * the single-GPU resolver answers a miss with a pointer to memory the model
+     * was never written into -- silently, so the model emits token soup. Use the
+     * same compaction DeepSeek uses: fetch only the experts this batch routes to
+     * into a contiguous buffer and remap the selected ids to index it. The
+     * kernels are unchanged; only their inputs are substituted. */
+    const ds4_gpu_tensor *sel = selected;
+    const char *gw = NULL, *uw = NULL, *dw = NULL;
+    if (g_ssd_streaming_mode) {
+        if (up_expert_bytes != gate_expert_bytes) {
+            fprintf(stderr,
+                    "ds4: GLM streaming needs equal gate/up expert strides "
+                    "(%llu vs %llu) at layer %u\n",
+                    (unsigned long long)gate_expert_bytes,
+                    (unsigned long long)up_expert_bytes, layer_index);
+            return 0;
+        }
+        ds4_gpu_stream_expert_table table;
+        memset(&table, 0, sizeof(table));
+        table.model_map = model_map;
+        table.model_size = model_size;
+        table.layer = layer_index;
+        table.n_total_expert = n_total_expert;
+        table.gate_offset = gate_offset;
+        table.up_offset = up_offset;
+        table.down_offset = down_offset;
+        table.gate_expert_bytes = gate_expert_bytes;
+        table.down_expert_bytes = down_expert_bytes;
+        if (!ds4_gpu_glm_stream_expert_cache_begin_selected_load_tensor(
+                    &table, selected, n_tokens * n_expert) ||
+            !g_stream_selected_cache.valid ||
+            !g_stream_selected_cache.gate_ptr ||
+            !g_stream_selected_cache.up_ptr ||
+            !g_stream_selected_cache.down_ptr ||
+            !g_stream_selected_cache.slot_selected_tensor.ptr) {
+            fprintf(stderr,
+                    "ds4: GLM streaming expert compaction unavailable at layer %u; "
+                    "refusing to read unpopulated weights\n", layer_index);
+            return 0;
+        }
+        gw = g_stream_selected_cache.gate_ptr;
+        uw = g_stream_selected_cache.up_ptr;
+        dw = g_stream_selected_cache.down_ptr;
+        sel = &g_stream_selected_cache.slot_selected_tensor;
+        if (getenv("DS4_GLM_VERIFY_EXPERT_PTR") != NULL) {
+            static int said = 0;
+            if (!said) {
+                said = 1;
+                fprintf(stderr,
+                        "ds4: GLM batch MoE using compacted experts "
+                        "(layer=%u tokens=%u slots=%u compact=%u of %u)\n",
+                        layer_index, n_tokens, n_tokens * n_expert,
+                        g_stream_selected_cache.compact_count, n_total_expert);
+                fflush(stderr);
+            }
+        }
+    } else {
+        gw = (const char *)cuda_resolve_weight_ptr(model_map,
+                gate_offset, (uint64_t)n_total_expert * gate_expert_bytes,
+                logical_tier, "glm_gate_exps");
+        uw = (const char *)cuda_resolve_weight_ptr(model_map,
+                up_offset, (uint64_t)n_total_expert * up_expert_bytes,
+                logical_tier, "glm_up_exps");
+        dw = (const char *)cuda_resolve_weight_ptr(model_map,
+                down_offset, (uint64_t)n_total_expert * down_expert_bytes,
+                logical_tier, "glm_down_exps");
+    }
     if (!gw || !uw || !dw) return 0;
 
     /* Diagnostic: report what CUDA thinks these expert pointers are.  This path
@@ -29152,9 +29238,25 @@ extern "C" int ds4_gpu_glm_routed_moe_batch_tensor(
      * with an unregistered host pointer rather than NULL.  A kernel dereferencing
      * that reads memory the model was never written into. */
     if (getenv("DS4_GLM_VERIFY_EXPERT_PTR") != NULL) {
-        static int reported = 0;
-        if (!reported) {
-            reported = 1;
+        /* Report the first layer, then only anomalies: a pointer that is not
+         * device memory means the kernel is about to read something that was
+         * never populated with weights. */
+        static int reported_first = 0;
+        int any_bad = 0;
+        {
+            const char *probe[3] = {gw, uw, dw};
+            for (int i = 0; i < 3; i++) {
+                cudaPointerAttributes pa;
+                memset(&pa, 0, sizeof(pa));
+                if (cudaPointerGetAttributes(&pa, probe[i]) != cudaSuccess ||
+                    pa.type != cudaMemoryTypeDevice) {
+                    any_bad = 1;
+                }
+            }
+            (void)cudaGetLastError();
+        }
+        if (!reported_first || any_bad) {
+            reported_first = 1;
             const char *names[3] = {"gate", "up", "down"};
             const char *ptrs[3] = {gw, uw, dw};
             for (int i = 0; i < 3; i++) {
@@ -29167,12 +29269,30 @@ extern "C" int ds4_gpu_glm_routed_moe_batch_tensor(
                 else if (attr.type == cudaMemoryTypeHost) kind = "pinned host";
                 else if (attr.type == cudaMemoryTypeDevice) kind = "device";
                 else if (attr.type == cudaMemoryTypeManaged) kind = "managed";
+                /* Compare what the kernel will actually read against the
+                 * bytes in the mapped model. A device pointer proves memory
+                 * exists; it does not prove the streaming fetch put the right
+                 * weights there. */
+                char devbuf[256], refbuf[256];
+                const uint64_t off = (i == 0 ? gate_offset :
+                                      i == 1 ? up_offset : down_offset);
+                const char *ref = (const char *)model_map + off;
+                int cmp = -2;
+                if (cudaMemcpy(devbuf, ptrs[i], sizeof(devbuf),
+                               cudaMemcpyDeviceToHost) == cudaSuccess) {
+                    memcpy(refbuf, ref, sizeof(refbuf));
+                    cmp = memcmp(devbuf, refbuf, sizeof(devbuf)) == 0 ? 1 : 0;
+                }
+                (void)cudaGetLastError();
                 fprintf(stderr,
-                        "ds4: GLM expert ptr %s layer=%u -> %s (span %.2f GiB)\n",
+                        "ds4: GLM expert ptr %s layer=%u -> %s (span %.2f GiB) "
+                        "first256=%s\n",
                         names[i], layer_index, kind,
                         (double)((uint64_t)n_total_expert *
                                  (i == 2 ? down_expert_bytes : gate_expert_bytes)) /
-                                1073741824.0);
+                                1073741824.0,
+                        cmp == 1 ? "MATCHES-FILE" :
+                        cmp == 0 ? "*** DIFFERS FROM FILE ***" : "copy-failed");
             }
             (void)cudaGetLastError();
             fflush(stderr);
@@ -29268,7 +29388,7 @@ extern "C" int ds4_gpu_glm_routed_moe_batch_tensor(
             int32_t *lists = (int32_t *)((char *)map_scratch[dev]->ptr + lists_off);
             cudaMemsetAsync(counts, 0, counts_bytes);
             glm_moe_expert_map_kernel<<<(n_pairs + 255u) / 256u, 256>>>(
-                    counts, lists, (const int32_t *)selected->ptr,
+                    counts, lists, (const int32_t *)sel->ptr,
                     n_pairs, 256u, cap, 0u);
             if (use_expert_tile8) {
                 uint32_t *tile_total = (uint32_t *)(
@@ -29329,7 +29449,7 @@ extern "C" int ds4_gpu_glm_routed_moe_batch_tensor(
                                 glm_moe_expert_map_kernel<<<
                                         (chunk_pairs + 255u) / 256u, 256>>>(
                                         counts, lists,
-                                        (const int32_t *)selected->ptr,
+                                        (const int32_t *)sel->ptr,
                                         chunk_pairs, 256u, cap, pair_base);
                                 glm_moe_build_expert_tiles8_kernel<<<1, 1>>>(
                                         tile_total, tile_experts, tile_starts,
@@ -29353,7 +29473,7 @@ extern "C" int ds4_gpu_glm_routed_moe_batch_tensor(
                                     gd2, 256>>>(
                                     out_work + (uint64_t)token0 * out_dim,
                                     (const float *)down_terms_scratch[dev]->ptr,
-                                    (const int32_t *)selected->ptr + pair_base,
+                                    (const int32_t *)sel->ptr + pair_base,
                                     (const float *)weights->ptr + pair_base,
                                     midq_blocks, out_dim, n_expert,
                                     chunk_tokens);
@@ -29372,7 +29492,7 @@ extern "C" int ds4_gpu_glm_routed_moe_batch_tensor(
                         ge2, warps * 32u, sh2>>>(
                         out_work, dw,
                         (const cuda_block_q8_K *)midq_scratch[dev]->ptr,
-                        (const int32_t *)selected->ptr,
+                        (const int32_t *)sel->ptr,
                         (const float *)weights->ptr,
                         down_expert_bytes, down_row_bytes,
                         midq_blocks, out_dim, n_expert, n_tokens);
@@ -29417,7 +29537,7 @@ extern "C" int ds4_gpu_glm_routed_moe_batch_tensor(
                 g1, warps * 32u, sh1>>>(
                 mid_work, gw, uw,
                 (const cuda_block_q8_K *)xq_scratch[dev]->ptr,
-                (const int32_t *)selected->ptr,
+                (const int32_t *)sel->ptr,
                 gate_expert_bytes, gate_row_bytes,
                 up_expert_bytes, up_row_bytes,
                 xq_blocks, expert_mid_dim, n_expert);
@@ -29426,7 +29546,7 @@ extern "C" int ds4_gpu_glm_routed_moe_batch_tensor(
         glm_routed_moe_batch_q2K_gateup_kernel<<<g1, 128>>>(
                 mid_work, gw, uw,
                 (const cuda_block_q8_K *)xq_scratch[dev]->ptr,
-                (const int32_t *)selected->ptr,
+                (const int32_t *)sel->ptr,
                 gate_expert_bytes, gate_row_bytes, up_expert_bytes, up_row_bytes,
                 xq_blocks, expert_mid_dim, n_expert, n_tokens, mid_token_stride);
     } else {
@@ -29436,7 +29556,7 @@ extern "C" int ds4_gpu_glm_routed_moe_batch_tensor(
         glm_routed_moe_gateup_warp_kernel<<<g1, warps * 32u, sh1>>>(
                 mid_work, gw, uw,
                 (const cuda_block_q8_K *)xq_scratch[dev]->ptr,
-                (const int32_t *)selected->ptr,
+                (const int32_t *)sel->ptr,
                 gate_expert_bytes, gate_row_bytes, up_expert_bytes, up_row_bytes,
                 xq_blocks, expert_mid_dim, n_expert, n_tokens);
     }
@@ -29453,7 +29573,7 @@ extern "C" int ds4_gpu_glm_routed_moe_batch_tensor(
         glm_routed_moe_batch_q2K_down_kernel<<<g2, 128>>>(
                 out_work, dw,
                 (const cuda_block_q8_K *)midq_scratch[dev]->ptr,
-                (const int32_t *)selected->ptr,
+                (const int32_t *)sel->ptr,
                 (const float *)weights->ptr,
                 down_expert_bytes, down_row_bytes, midq_blocks, out_dim,
                 n_expert, n_tokens);
@@ -29465,7 +29585,7 @@ extern "C" int ds4_gpu_glm_routed_moe_batch_tensor(
         glm_routed_moe_down_warp_kernel<<<g2, warps * 32u, sh2>>>(
                 out_work, dw,
                 (const cuda_block_q8_K *)midq_scratch[dev]->ptr,
-                (const int32_t *)selected->ptr,
+                (const int32_t *)sel->ptr,
                 (const float *)weights->ptr,
                 down_expert_bytes, down_row_bytes, midq_blocks, out_dim,
                 n_expert, n_tokens);
