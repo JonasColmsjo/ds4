@@ -1,0 +1,77 @@
+# List available targets
+default:
+    @just --list
+
+# Build on gpu1 for DGX Spark (sm_121). Plain `make` builds the wrong arch.
+build:
+    ssh gpu1 'cd ~/repos/ds4 && make cuda-spark'
+
+# Deploy: push gizur-patches, then pull + rebuild on gpu1 (never scp)
+deploy:
+    git push origin gizur-patches
+    ssh gpu1 'cd ~/repos/ds4 && git pull --ff-only && make cuda-spark'
+
+# Static-analysis agent run: just analyze --sample FILE [--model deepseek|glm] [--budget N] [--watchdog-min N] [--stall-min N] [--sys-prompt FILE] [--trace] [--list-models]
+analyze *args:
+    python3 scripts/ds4_analyze.py {{args}}
+
+# Ask the deployed model a one-off question: just ask deepseek|glm "prompt"
+ask model prompt:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    case "{{model}}" in
+        glm)      m=~/models/GLM-5.2-UD-Q2_K_RoutedQ2K.gguf; flags="--ssd-streaming --ssd-streaming-cache-experts 30GB" ;;
+        deepseek) m=~/models/DeepSeek-V4-Flash-IQ2XXS-w2Q2K-AProjQ8-SExpQ8-OutQ8-chat-v2-imatrix.gguf; flags="" ;;
+        *) echo "Usage: just ask <deepseek|glm> \"prompt\""; exit 1 ;;
+    esac
+    ssh gpu1 "cd ~/repos/ds4 && DS4_CUDA_WEIGHT_CACHE_LIMIT_GB=24 ./ds4-agent -m $m $flags -c 8192 --temp 0 --non-interactive -p '{{prompt}}'"
+
+# Full usage reference
+docs:
+    #!/usr/bin/env bash
+    cat <<'EOF'
+    gizur-ds4 — patched fork of antirez/ds4 (DwarfStar), run on gpu1 (DGX Spark GB10).
+
+    BRANCHES
+      gizur-patches   integration branch; everything we run, plus CLAUDE.md and this
+                      justfile. Deployed to gpu1. Rebase on upstream, never merge.
+      <topic>         PR branches, cut fresh from upstream/main, code only.
+
+    REMOTES
+      origin      CodeCommit gizur-csec-ds4   (ours; gpu1 deploys from here)
+      github      JonasColmsjo/ds4            (PR branches only)
+      upstream    antirez/ds4                 (fetch only, rebase base)
+
+    DEPLOY
+      just deploy          push gizur-patches, pull + make cuda-spark on gpu1
+      just build           rebuild on gpu1 without pushing
+      Never scp sources onto gpu1 — that is how its tree silently diverged once.
+
+    MODELS  (gpu1:~/models, kept outside the checkout so git clean cannot eat 447 GB)
+      deepseek   DeepSeek-V4-Flash-IQ2XXS-...gguf   87 GB, resident,  ~20 tok/s
+      glm        GLM-5.2-UD-Q2_K_RoutedQ2K.gguf    262 GB, streaming, ~0.25 tok/s
+      ds4flash.gguf in the repo root is a symlink whose name lies — pass -m explicitly.
+
+    ALWAYS set DS4_CUDA_WEIGHT_CACHE_LIMIT_GB. The CUDA weight cache defaults to
+    unbounded and on unified memory grows into system RAM until the host wedges and
+    needs a power cycle. GLM additionally needs --ssd-streaming; without it the memory
+    guard now refuses and says so.
+
+    RUN
+      just ask glm "What is the capital of France? Answer in one word."
+      just ask deepseek "..."
+
+    ANALYSE  (agent session that always leaves a report; see --help for all flags)
+      just analyze --sample FILE --model deepseek
+      just analyze --sample FILE --model deepseek --sys-prompt ../gizur-llm-distill/prompts/re-driver-analysis.md
+      just analyze --list-models
+      Mechanisms: report-first prompting, live stdin session, tool-call budget,
+      watchdog, stall detection. Exit 1 if no report was produced.
+
+    DEBUG FLAGS (all off by default)
+      DS4_GLM_INDEXED_PREFILL_TRACE[_ALL]   per-layer/per-stage GLM prefill trace
+      DS4_GLM_HIDDEN_DUMP + _LAYER=all      per-layer hidden states (bisect numerics)
+      DS4_CUDA_VERIFY_WEIGHT_PTR            report weights not on device memory
+      DS4_GLM_VERIFY_EXPERT_PTR             report GLM expert pointer kind/contents
+      DS4_AGENT_VERIFY_SYNTAX               report GLM vs DSML tool syntax choice
+    EOF

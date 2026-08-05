@@ -191,6 +191,66 @@ Auto-compaction is built in at 85% of context (`AGENT_COMPACT_SOFT_PERCENT`), so
 ds4-agent degrades gracefully where an external harness with a wrong idea of the context
 size does not.
 
+## History: superseded notes from gizur-host-setup
+
+These were written before this repo existed. Kept for the reasoning; the current
+guidance is above and supersedes anything here that conflicts (notably: GLM works
+now, and the ds4-agent OOM was the unbounded weight cache).
+
+### gpu1: ds4 must run with --ssd-streaming (2026-08-03)
+
+gpu1 is a **DGX Spark (NVIDIA GB10, ~121 GB unified CPU/GPU memory)**. `~/repos/ds4`
+(antirez's inference engine) with the 91 GB DeepSeek V4 Flash GGUF **OOMs on startup in
+full-residency mode** since the `cuda: build and route aligned self-load artifacts`
+update (commit `3b3b29e`, pulled 2026-08-03): the aligned-artifact build allocates
+68.6 GiB of repacked expert tensors + 16.9 GiB tensor cache with no free-memory budget
+check, and the kernel OOM killer terminates the process ("Killed" after a long load).
+Disabling artifacts (`DS4_CUDA_NO_DERIVED_WEIGHTS=1`) and shrinking `--ctx` do NOT help —
+both paths still OOM (~30 GB unaccounted transient allocation after the memory plan).
+
+**Working invocation (verified):**
+```bash
+cd ~/repos/ds4 && ./ds4-agent --ssd-streaming
+```
+`--ssd-streaming` bounds the expert cache (~70 GiB auto budget) and completes generation.
+Build with `make cuda-spark` (sm_121), NOT plain `make`. Worth re-testing full residency
+after future upstream updates; consider reporting the regression to antirez/ds4.
+
+### gpu1: ds4-server --ctx must stay at 100000 (2026-08-04)
+
+**`--ctx 200000` wedged the host hard enough to require a physical power cycle.** With
+SSD streaming already holding a ~70 GiB expert cache plus the page-cache load of
+streaming the 91 GB GGUF, doubling the context buffers (2461 → 4555 MiB) pushed the
+121 GB box into swap thrashing. Symptom: ping still answers in ~2 ms and TCP/22 still
+completes a handshake, but **sshd never sends a banner** because it cannot fork a
+session child. It does not self-recover — 35+ minutes of retries failed, and ds4's own
+`oom_score_adj=1000` did not save it. `--ctx 100000` ran stably for 3h42m.
+
+**Serving Claude Code from ds4-server:** ds4-server implements the Anthropic Messages
+API natively (`POST /v1/messages`, plus OpenAI `/v1/chat/completions` and `/v1/responses`),
+so no SGLang or translation proxy is needed. Launcher: `~/.claude/_ds4/claude-ds4.sh`
+on gpu1 (auto-discovers the model id from `/v1/models`). Note gpu1 port 8000 is taken
+by another service — use 8010.
+
+**Context-window mismatch (open issue):** Claude Code reports `contextWindow: 200000`
+for any model it does not recognize, so it never triggers auto-compaction against a
+100k server and eventually dies with
+`API Error: 400 Prompt has N tokens, but the configured context size is 100000`.
+A long agent run is lost outright when this fires (one run died at 3h42m with no
+deliverable written). Raising the server to 200k is NOT the fix on this hardware —
+it is what wedged the box. Needs a way to tell Claude Code the real window instead.
+
+**Throughput reality check:** DeepSeek V4 Flash under SSD streaming runs ~97 tok/s
+prefill and only **~1.2–1.4 tok/s generation**, so a Claude Code agent loop produces
+roughly 16k output tokens in 3.5 hours. Budget hours, not minutes, for agent runs.
+
+**Sandboxing agent runs on gpu1:** `bwrap` is installed but Ubuntu's
+`kernel.apparmor_restrict_unprivileged_userns=1` blocks unprivileged user namespaces;
+`sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0` enables it and reverts
+on reboot (not persisted). Used to mask answer-leaking paths during blind model
+evaluations — see `~/.claude/_ds4/sandbox-run.sh`.
+
+
 ## Related
 
 - `gizur-host-setup/scripts/ds4_analyze.py` — session runner with report-first prompting,
