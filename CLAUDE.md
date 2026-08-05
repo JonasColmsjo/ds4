@@ -107,31 +107,46 @@ Workarounds, in order of preference:
 
 `DS4_CUDA_NO_DERIVED_WEIGHTS=1` does *not* rescue full residency — it still OOMs.
 
-### GLM 5.2 on CUDA + SSD streaming produces garbage (2026-08-04)
+### GLM 5.2 on gpu1: works via `ds4`, broken via `ds4-agent` (2026-08-05)
 
-**Do not use GLM on gpu1.** It is an unvalidated combination and it is broken.
+**GLM 5.2 Q2_K runs correctly on gpu1** through the plain CLI:
 
-`QA_BEFORE_RELEASES.md` section 6 validates GLM as: Q2 GGUFs on a **512 GB Metal**
-machine, and **resident** Q2 on an **eight-GPU CUDA** host. GLM + CUDA + `--ssd-streaming`
-appears nowhere in that matrix. gpu1 is a single GPU with 121 GB unified, and the smallest
-GLM the CUDA routed-MoE kernel accepts (Q2_K, type 10) is 262 GB, so residency is
-impossible and streaming is the only option.
+```bash
+DS4_CUDA_WEIGHT_CACHE_LIMIT_GB=24 ./ds4 -m gguf/GLM-5.2-UD-Q2_K_RoutedQ2K.gguf \
+    --ssd-streaming --ssd-streaming-cache-experts 30GB -c 8192 --temp 0 \
+    -p "The capital of France is"
+```
+gives coherent output. **`ds4-agent` with the same model and flags gives token soup** --
+the defect is in the agent's prompt/template handling for GLM, not in inference. ds4's
+own help notes the split: "DeepSeek-family models emit DSML tool calls; GLM models use
+native `<tool_call>` syntax."
 
-Result: prefill succeeds, decode emits token soup. Ruled out by experiment, all still garbage:
+**Speed: 0.23 t/s prefill, 0.25 t/s generation** (~4 s/token). For comparison on the same
+box: DeepSeek q2 resident ~20 t/s, DeepSeek streaming ~1.24 t/s. Fine for short prompts,
+impractical for agent runs.
 
-| Varied | Values tried |
-|---|---|
-| weight cache | 12 / 24 / 48 GB, and `DS4_CUDA_DIRECT_MODEL=1` (no cache at all) |
-| expert cache | 12 GB (thrashing warning) and 30 GB (2088 experts vs 608 needed, no warning) |
-| sampling | default temp 1.0, and `--temp 0` greedy |
-| synchronisation | `DS4_GLM_STREAMING_{PREFILL,DECODE}_SYNC_EACH_LAYER=1` |
+**Always set `DS4_CUDA_WEIGHT_CACHE_LIMIT_GB`.** The CUDA weight cache defaults to
+unbounded (`UINT64_MAX`) and on unified memory grows into system RAM until the host
+wedges hard enough to need a power cycle. This cost four power cycles.
 
-Control: DeepSeek + CUDA + `--ssd-streaming` produces coherent output on the same box, so
-streaming itself is sound -- the defect is specific to GLM on CUDA.
+**Two CUDA fixes live on `glm-streaming-experts`:**
+- The GLM routed-MoE batch dispatch never used the SSD-streaming expert compaction on
+  CUDA (all five callers are ROCm/Metal/CPU), so it asked for all 256 experts as one
+  contiguous span that streaming cannot satisfy, and the single-GPU resolver answered
+  the miss without an error. Now wired to the same compaction DeepSeek uses, and it
+  refuses the layer instead of reading unpopulated memory.
+- `DS4_CUDA_VERIFY_WEIGHT_PTR` reports any weight not resolving to device memory.
 
-The 211 GB IQ2_XXS GLM is a separate dead end: its routed experts are IQ2_XXS (type 16)
-and the CUDA kernel accepts only Q2_K, so it fails prefill outright (see PR #683). It has
+The 211 GB IQ2_XXS GLM remains unusable: routed experts are IQ2_XXS (type 16) and the
+CUDA kernel accepts only Q2_K (type 10), so it fails prefill outright (PR #683). It has
 been offloaded to `loq:/mnt/seagate1/gguf/`.
+
+**Diagnosis note for next time:** the garbage looked like memory corruption and I chased
+weights for hours. The hidden-state layer dump
+(`DS4_GLM_HIDDEN_DUMP=/tmp/d DS4_GLM_HIDDEN_DUMP_LAYER=all`) showed healthy numerics --
+no NaN, smooth residual growth across all 78 layers -- which means the model was
+computing fine and being fed or framed wrongly. Swapping the harness while holding the
+engine constant found it in one step.
 
 ### Agent can loop forever inside an unterminated tool block
 
