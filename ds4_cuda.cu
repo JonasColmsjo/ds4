@@ -1094,6 +1094,33 @@ extern "C" int ds4_cuda_q8_fold_take_q81(const void *src, uint64_t in_dim,
     return 0;
 }
 
+/* Scratch for the GLM IQ2_XXS MoE path. GLM's dispatch is handed only `mid`
+ * and `out`, while the MMQ tier needs separate gate, up and down buffers, so
+ * carve them from one slab that grows to the largest batch seen. */
+static char    *g_glm_moe_scratch = NULL;
+static uint64_t g_glm_moe_scratch_bytes = 0;
+
+static char *glm_moe_scratch_ensure(uint64_t bytes) {
+    if (bytes == 0) return NULL;
+    if (g_glm_moe_scratch && g_glm_moe_scratch_bytes >= bytes) return g_glm_moe_scratch;
+    if (g_glm_moe_scratch) {
+        (void)cudaDeviceSynchronize();
+        (void)cudaFree(g_glm_moe_scratch);
+        g_glm_moe_scratch = NULL;
+        g_glm_moe_scratch_bytes = 0;
+    }
+    void *ptr = NULL;
+    if (cudaMalloc(&ptr, (size_t)bytes) != cudaSuccess) {
+        (void)cudaGetLastError();
+        fprintf(stderr, "ds4: GLM MoE scratch alloc failed (%.2f MiB)\n",
+                (double)bytes / 1048576.0);
+        return NULL;
+    }
+    g_glm_moe_scratch = (char *)ptr;
+    g_glm_moe_scratch_bytes = bytes;
+    return g_glm_moe_scratch;
+}
+
 static int cuda_use_mmq(void) {
     static int init = 0;
     static int use = 0;
@@ -29151,8 +29178,16 @@ extern "C" int ds4_gpu_glm_routed_moe_batch_tensor(
         (expert_in_dim & 255u) != 0u || (expert_mid_dim & 255u) != 0u) {
         return 0;
     }
-    if (gate_type != 10u || up_type != 10u || down_type != 10u) {
-        fprintf(stderr, "ds4: glm routed moe: unsupported types %u/%u/%u\n",
+    /* 10 = Q2_K, 16 = IQ2_XXS. Gate and up share a kernel so they must match;
+     * down is dispatched separately, which is what a RoutedIQ2XXS_blk78Q2K
+     * style GGUF needs (IQ2_XXS gate/up with a Q2_K down). */
+    const bool gate_up_iq2 = (gate_type == 16u && up_type == 16u);
+    const bool gate_up_q2k = (gate_type == 10u && up_type == 10u);
+    if ((!gate_up_iq2 && !gate_up_q2k) ||
+        (down_type != 10u && down_type != 16u)) {
+        fprintf(stderr,
+                "ds4: glm routed moe: unsupported expert types gate/up/down=%u/%u/%u "
+                "(supported: 10=Q2_K, 16=IQ2_XXS; gate and up must match)\n",
                 gate_type, up_type, down_type);
         return 0;
     }
@@ -29231,6 +29266,81 @@ extern "C" int ds4_gpu_glm_routed_moe_batch_tensor(
                 logical_tier, "glm_down_exps");
     }
     if (!gw || !uw || !dw) return 0;
+
+    /* IQ2_XXS routed experts: GLM's own kernels are Q2_K-only, but the vendored
+     * MMQ tier already implements IQ2_XXS MoE and DeepSeek uses it on this same
+     * hardware. Its documented layout matches GLM exactly -- W is
+     * [n_experts, M, K] with experts stacked, ids is [n_tokens, n_expert_used]
+     * row-major, and out is column-major over (token, slot) -- which is the
+     * layout GLM already asserts via mid_token_stride. n_expert_used is 8 here,
+     * one of the specialised widths, so the paired entry applies. (The fused
+     * gate/up/mid entry is hardcoded to 6 and cannot be used.) */
+    if (gate_up_iq2) {
+        if (!cuda_use_mmq()) {
+            fprintf(stderr,
+                    "ds4: GLM IQ2_XXS routed experts need the MMQ tier (layer %u)\n",
+                    layer_index);
+            return 0;
+        }
+        /* With streaming compaction the ids were remapped into a dense range,
+         * so the expert count MMQ validates against is the compacted one. */
+        const uint32_t mmq_experts = (sel != selected)
+                ? g_stream_selected_cache.compact_count : n_total_expert;
+        const uint64_t slots      = (uint64_t)n_tokens * n_expert;
+        const uint64_t mid_floats = slots * expert_mid_dim;
+        const uint64_t out_floats = slots * out_dim;
+        const uint64_t gate_bytes = mid_floats * sizeof(float);
+        const uint64_t down_bytes = out_floats * sizeof(float);
+        char *scratch = glm_moe_scratch_ensure(2u * gate_bytes + down_bytes);
+        if (!scratch) return 0;
+        float *gate_buf = (float *)scratch;
+        float *up_buf   = (float *)(scratch + gate_bytes);
+        float *down_buf = (float *)(scratch + 2u * gate_bytes);
+
+        int rc = ds4_mmq_iq2_xxs_moe_pair(
+                gw, uw, (const float *)x->ptr, (const int32_t *)sel->ptr,
+                gate_buf, up_buf,
+                (int)expert_mid_dim, (int)expert_in_dim,
+                (int)n_tokens, (int)mmq_experts, (int)n_expert,
+                (cudaStream_t)0);
+        if (rc != 0) {
+            fprintf(stderr, "ds4: GLM IQ2_XXS gate/up failed rc=%d (layer %u)\n",
+                    rc, layer_index);
+            return 0;
+        }
+
+        /* SwiGLU and the router weighting, into mid. GLM applies no clamp. */
+        moe_mmq_swiglu_weighted_clamp_kernel<<<(uint32_t)((mid_floats + 255) / 256), 256>>>(
+                (float *)mid->ptr, gate_buf, up_buf, (const float *)weights->ptr,
+                expert_mid_dim, n_tokens, n_expert, 0.0f);
+        if (!cuda_ok(cudaGetLastError(), "glm iq2 moe swiglu launch")) return 0;
+
+        /* Down: each (token, slot) row is its own assignment, so n_expert_used=1. */
+        if (down_type == 16u) {
+            rc = ds4_mmq_iq2_xxs_moe(
+                    dw, (const float *)mid->ptr, (const int32_t *)sel->ptr,
+                    down_buf, (int)out_dim, (int)expert_mid_dim,
+                    (int)slots, (int)mmq_experts, 1, (cudaStream_t)0);
+        } else {
+            rc = ds4_mmq_q2_K_moe(
+                    dw, (const float *)mid->ptr, (const int32_t *)sel->ptr,
+                    down_buf, (int)out_dim, (int)expert_mid_dim,
+                    (int)slots, (int)mmq_experts, 1, (cudaStream_t)0);
+        }
+        if (rc != 0) {
+            fprintf(stderr, "ds4: GLM IQ2_XXS down failed rc=%d (layer %u, down type %u)\n",
+                    rc, layer_index, down_type);
+            return 0;
+        }
+
+        const uint64_t out_n = (uint64_t)n_tokens * out_dim;
+        moe_mmq_sum_kernel<<<(uint32_t)((out_n + 255) / 256), 256>>>(
+                (float *)out->ptr, down_buf, NULL, out_dim, n_expert, n_tokens,
+                /*guard_nonfinite=*/1);
+        if (!cuda_ok(cudaGetLastError(), "glm iq2 moe sum launch")) return 0;
+        return 1;
+    }
+
 
     /* Diagnostic: report what CUDA thinks these expert pointers are.  This path
      * asks for all n_total_expert experts as one contiguous span, which SSD
