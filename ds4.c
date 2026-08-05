@@ -38718,11 +38718,19 @@ static bool glm_graph_dense_tensor_layout(
 
 static bool glm_graph_layer_uses_generic_routed_moe(
         const ds4_layer_weights *l) {
-    return l &&
-           l->ffn_gate_exps &&
-           l->ffn_up_exps &&
-           l->ffn_down_exps &&
-           l->ffn_gate_exps->type == DS4_TENSOR_IQ2_XXS;
+    if (!l || !l->ffn_gate_exps || !l->ffn_up_exps || !l->ffn_down_exps) {
+        return false;
+    }
+    if (l->ffn_gate_exps->type != DS4_TENSOR_IQ2_XXS) return false;
+#if !defined(__APPLE__) && !defined(DS4_ROCM_BUILD) && !defined(DS4_NO_GPU)
+    /* CUDA: the GLM dispatch handles IQ2_XXS itself via the MMQ tier, so it does
+     * not need the generic routed path -- whose batch_routed_* buffers are not
+     * wired up when a shared prefill workspace is in use, which made every
+     * IQ2_XXS layer fail. Metal and ROCm still rely on the generic path. */
+    return false;
+#else
+    return true;
+#endif
 }
 
 static bool glm_tp_validate_ownership_kernels(
