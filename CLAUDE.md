@@ -107,46 +107,48 @@ Workarounds, in order of preference:
 
 `DS4_CUDA_NO_DERIVED_WEIGHTS=1` does *not* rescue full residency — it still OOMs.
 
-### GLM 5.2 on gpu1: works via `ds4`, broken via `ds4-agent` (2026-08-05)
+### GLM 5.2 works on gpu1 (2026-08-05)
 
-**GLM 5.2 Q2_K runs correctly on gpu1** through the plain CLI:
+**GLM 5.2 Q2_K runs correctly on gpu1, in both `ds4` and `ds4-agent`**, once the CUDA
+expert-compaction fix on `glm-streaming-experts` is built in:
 
 ```bash
-DS4_CUDA_WEIGHT_CACHE_LIMIT_GB=24 ./ds4 -m gguf/GLM-5.2-UD-Q2_K_RoutedQ2K.gguf \
+DS4_CUDA_WEIGHT_CACHE_LIMIT_GB=24 ./ds4-agent \
+    -m gguf/GLM-5.2-UD-Q2_K_RoutedQ2K.gguf \
     --ssd-streaming --ssd-streaming-cache-experts 30GB -c 8192 --temp 0 \
-    -p "The capital of France is"
+    --non-interactive -p "..."
 ```
-gives coherent output. **`ds4-agent` with the same model and flags gives token soup** --
-the defect is in the agent's prompt/template handling for GLM, not in inference. ds4's
-own help notes the split: "DeepSeek-family models emit DSML tool calls; GLM models use
-native `<tool_call>` syntax."
+Verified: "capital of France" -> `Paris`; "reverse a string" -> correct Python.
 
-**Speed: 0.23 t/s prefill, 0.25 t/s generation** (~4 s/token). For comparison on the same
-box: DeepSeek q2 resident ~20 t/s, DeepSeek streaming ~1.24 t/s. Fine for short prompts,
-impractical for agent runs.
+**`DS4_CUDA_WEIGHT_CACHE_LIMIT_GB` is mandatory.** The CUDA weight cache defaults to
+unbounded (`UINT64_MAX`); on unified memory it grows into system RAM until the host
+wedges hard enough to need a power cycle. Four power cycles were spent learning this.
 
-**Always set `DS4_CUDA_WEIGHT_CACHE_LIMIT_GB`.** The CUDA weight cache defaults to
-unbounded (`UINT64_MAX`) and on unified memory grows into system RAM until the host
-wedges hard enough to need a power cycle. This cost four power cycles.
+**Speed: ~0.25 t/s generation** (~4 s/token); prefill 0.23 t/s on a short prompt but
+7.05 t/s on a 1115-token prompt. Compare on the same box: DeepSeek q2 resident ~20 t/s,
+DeepSeek streaming ~1.24 t/s. GLM is fine for short questions and impractical for agent
+runs -- a 22 KB report at 0.25 t/s would take roughly seven hours.
 
-**Two CUDA fixes live on `glm-streaming-experts`:**
-- The GLM routed-MoE batch dispatch never used the SSD-streaming expert compaction on
-  CUDA (all five callers are ROCm/Metal/CPU), so it asked for all 256 experts as one
-  contiguous span that streaming cannot satisfy, and the single-GPU resolver answered
-  the miss without an error. Now wired to the same compaction DeepSeek uses, and it
-  refuses the layer instead of reading unpopulated memory.
-- `DS4_CUDA_VERIFY_WEIGHT_PTR` reports any weight not resolving to device memory.
+**The fix.** GLM's routed-MoE batch dispatch never used the SSD-streaming expert
+compaction on CUDA: all five callers of
+`ds4_gpu_glm_stream_expert_cache_begin_selected_load_tensor` are ROCm, Metal or CPU
+paths, and neither GLM MoE entry point read `g_stream_selected_cache`. So it asked
+`cuda_resolve_weight_ptr` for all 256 experts as one contiguous span -- which streaming
+can never satisfy -- and the single-GPU resolver answered the miss without an error.
+Now wired to the same compaction DeepSeek uses (verified engaging: "compact=166 of 256"),
+and it refuses the layer rather than reading unpopulated memory.
 
 The 211 GB IQ2_XXS GLM remains unusable: routed experts are IQ2_XXS (type 16) and the
 CUDA kernel accepts only Q2_K (type 10), so it fails prefill outright (PR #683). It has
 been offloaded to `loq:/mnt/seagate1/gguf/`.
 
-**Diagnosis note for next time:** the garbage looked like memory corruption and I chased
-weights for hours. The hidden-state layer dump
-(`DS4_GLM_HIDDEN_DUMP=/tmp/d DS4_GLM_HIDDEN_DUMP_LAYER=all`) showed healthy numerics --
-no NaN, smooth residual growth across all 78 layers -- which means the model was
-computing fine and being fed or framed wrongly. Swapping the harness while holding the
-engine constant found it in one step.
+**Debugging lessons, which cost most of the night:**
+- The layer dump (`DS4_GLM_HIDDEN_DUMP=/tmp/d DS4_GLM_HIDDEN_DUMP_LAYER=all`) shows
+  per-layer hidden magnitudes. Healthy numerics with garbage text means the weights are
+  fine -- look at framing, not memory.
+- **Rebuild and re-test the exact failing command after every fix.** The compaction fix
+  worked immediately, but a stale-binary comparison made it look like it had not, which
+  sent me chasing template and prompt-length theories that were both wrong.
 
 ### Agent can loop forever inside an unterminated tool block
 
