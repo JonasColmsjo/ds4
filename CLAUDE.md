@@ -56,6 +56,16 @@ that fork, so a `meman987` token cannot open it.
 Before submitting: build it (below), exercise the change on gpu1, and put the evidence in
 the PR body. Keep the diff minimal — PR #680 was one commit touching one file.
 
+## Model files
+
+GGUFs live in **`~/models/`** on gpu1, not inside the checkout, so a re-clone or
+`git clean` cannot destroy 447 GB. Pass `-m ~/models/<file>.gguf` explicitly.
+For downloads: `DS4_GGUF_DIR=~/models ./download_model.sh <target>`.
+
+`ds4flash.gguf` in the repo root is a symlink and its name lies: it means
+"DeepSeek V4 Flash", but `download_model.sh` repoints it at whatever you last
+downloaded, GLM included. Prefer explicit `-m`.
+
 ## Build and deploy
 
 **Always `make cuda-spark`** (sm_121 / compute_121a) — plain `make` builds the wrong
@@ -65,11 +75,15 @@ arch for GB10.
 make cuda-spark          # ds4, ds4-server, ds4-bench, ds4-eval, ds4-agent
 ```
 
-From `gizur-host-setup`, one command pushes `gizur-patches` and rebuilds on gpu1:
+gpu1's `~/repos/ds4` is a clone of **this fork** tracking `origin/gizur-patches`
+(CodeCommit). Deployment is a pull and a build -- never scp files onto it, which is
+how the working tree silently diverged from the branch once already:
 
 ```bash
-just ds4 deploy
+just ds4 deploy      # pushes gizur-patches, then pulls + make cuda-spark on gpu1
 ```
+
+Develop on a topic branch, merge into `gizur-patches`, then deploy.
 
 ## Our patches
 
