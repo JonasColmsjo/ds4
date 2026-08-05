@@ -38025,6 +38025,15 @@ static uint64_t glm_graph_host_memory_bytes(void) {
     size_t len = sizeof(mem);
     if (sysctlbyname("hw.memsize", &mem, &len, NULL, 0) != 0) return 0;
     return mem;
+#elif defined(_SC_PHYS_PAGES) && defined(_SC_PAGESIZE)
+    /* Without this the guard falls back to a GPU working-set estimate, which on
+     * an integrated GPU is not the constraint that actually matters: device
+     * allocations come out of host RAM, so a model that does not fit takes the
+     * whole machine down rather than failing. */
+    const long pages = sysconf(_SC_PHYS_PAGES);
+    const long page_size = sysconf(_SC_PAGESIZE);
+    if (pages <= 0 || page_size <= 0) return 0;
+    return (uint64_t)pages * (uint64_t)page_size;
 #else
     return 0;
 #endif
@@ -38265,6 +38274,21 @@ static bool glm_graph_memory_guard_for_compact_cap(
             ctx_size,
             mem.comp_cap,
             phase ? phase : "before Metal graph allocation");
+    fprintf(stderr,
+            "ds4:   need %.2f GiB but only %.2f GiB is available\n",
+            glm_graph_bytes_to_gib(required),
+            glm_graph_bytes_to_gib(budget));
+    if (!ssd_streaming) {
+        /* The remedy is not obvious from the numbers alone, and proceeding on an
+         * integrated GPU wedges the host rather than failing an allocation. */
+        fprintf(stderr,
+                "ds4:   this model does not fit in memory; retry with "
+                "--ssd-streaming (optionally --ssd-streaming-cache-experts NGB)\n");
+    } else {
+        fprintf(stderr,
+                "ds4:   already streaming; lower --ctx or "
+                "--ssd-streaming-cache-experts\n");
+    }
     if (ssd_streaming && model_bytes != model->size) {
         fprintf(stderr,
                 "ds4:   streamed active model map: %.2f GiB "
