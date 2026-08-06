@@ -310,6 +310,12 @@ on reboot (not persisted). Used to mask answer-leaking paths during blind model
 evaluations — see `~/.claude/_ds4/sandbox-run.sh`.
 
 
+## Serving
+
+`SERVING.md` — working `ds4-server` and vLLM command lines for gpu1, with the flags that
+are mandatory rather than optional (`DS4_CUDA_WEIGHT_CACHE_LIMIT_GB`, `--ssd-streaming`
+for GLM) and why. Symlinked to `gpu1:~/LLM.md`, which is where it used to live.
+
 ## Hardware decisions
 
 `GLM-5.2-RESIDENT-OPTIONS.md` — options for running GLM 5.2 resident rather than streamed
