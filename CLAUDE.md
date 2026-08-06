@@ -38,6 +38,43 @@ git checkout gizur-patches && git fetch upstream && git rebase upstream/main
 **PR branches** are cut fresh from `upstream/main` and carry *only* the upstreamable
 change. Pushing `gizur-patches` at antirez would ship him our internal docs.
 
+**`main`** tracks `upstream/main` and is nothing but a mirror of antirez's tip. Keep it
+that way. It was previously frozen at the fork point with no tracking, which made
+`git rebase main` a silent no-op — the trap to avoid, since it looks like it worked.
+
+Keep the branch list short: one integration branch, one branch per open PR, plus `main`.
+Delete a PR branch once the PR is closed or superseded, and delete working branches once
+they are merged into `gizur-patches`. Verify by **content**, not by `git branch --merged`:
+PR branches are cut fresh from upstream, so they are distinct commit objects with
+identical content and will always look unmerged.
+
+## Rebasing onto upstream
+
+Upstream moves fast (41 commits in the two days after we forked, 16 of them in the three
+files we patch), so rebase regularly rather than letting the gap grow.
+
+```bash
+git checkout gizur-patches
+git tag -f pre-rebase-backup gizur-patches     # cheap undo
+git fetch upstream && git rebase upstream/main
+# resolve, then:
+git push --force-with-lease origin gizur-patches
+just deploy && # re-run the checks below
+```
+
+Always re-verify after a rebase — build success is not enough:
+
+| Check | Expected |
+|---|---|
+| GLM IQ2_XXS, streaming | `Paris` |
+| DeepSeek V4 Flash | coherent answer |
+| GLM without `--ssd-streaming` | refuses, names `--ssd-streaming` |
+
+**Conflicts seen so far** (2026-08-06, onto `b030961`): one, in `ds4_agent.c`. Upstream
+added an `edit_upto` parameter to `agent_build_tools_prompt()` and its GLM/DSML builders
+while we had added the `DS4_AGENT_VERIFY_SYNTAX` diagnostic to the same function. Resolution
+is to take upstream's signature and thread `edit_upto` through, keeping our diagnostic.
+
 ## Creating a PR
 
 ```bash
