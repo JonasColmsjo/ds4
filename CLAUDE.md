@@ -310,6 +310,13 @@ on reboot (not persisted). Used to mask answer-leaking paths during blind model
 evaluations — see `~/.claude/_ds4/sandbox-run.sh`.
 
 
+## Hardware decisions
+
+`GLM-5.2-RESIDENT-OPTIONS.md` — options for running GLM 5.2 resident rather than streamed
+(second GX10 with tensor parallelism, two M5 Max, Mac Studio 512 GB, or do nothing), with
+measured numbers, costs in SEK and the open questions that gate each. Short version: do
+nothing until we have tested whether DeepSeek at ~20 t/s already suffices.
+
 ## Related
 
 - `gizur-host-setup/scripts/ds4_analyze.py` — session runner with report-first prompting,
