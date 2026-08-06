@@ -109,20 +109,27 @@ This is an estimate, not a measurement.
 - Worse prefill than GB10, especially at long context.
 - Two laptops is an awkward shape for a permanently-cabled pair.
 
-### D. Single Mac Studio M3 Ultra, 512 GB unified
+### D. Single Mac Studio with enough memory — **NO LONGER POSSIBLE**
 
-**Cost: needs a real quote — likely 120 000–150 000 SEK, unverified**
+**Ruled out 2026-03. Apple withdrew every high-memory Mac Studio configuration.**
 
-- **Fully resident on one machine.** No tensor parallelism, no RDMA, no unvalidated code
-  path, no second box to maintain. By far the lowest technical risk.
-- Upstream benchmarks M3 Ultra 512 GB directly (DeepSeek q2: 84 t/s prefill short,
-  36.9 t/s decode), so it is a supported configuration.
+This would have been the lowest-risk option: GLM fully resident on one machine, no tensor
+parallelism, no RDMA, no unvalidated code path, no second box. It is no longer purchasable.
 
-**Against:**
-- Most expensive, and loses CUDA like option C.
-- M3 Ultra is a generation behind M5 Max on single-thread and bandwidth.
-- Pricing unconfirmed: web results conflate 512 GB *storage* with 512 GB *memory*.
-  **Get a quote before taking this seriously.**
+Apple removed the 512 GB M3 Ultra option (previously $9 499) from the store between
+4 and 6 March 2026 with no announcement, then removed the 256 GB option as well.
+**96 GB is now the only Mac Studio memory configuration** — not enough for GLM even
+streamed comfortably, let alone resident. Reported cause is the global DRAM shortage
+driven by AI server demand.
+
+Sources: [9to5Mac](https://9to5mac.com/2026/03/05/apple-no-longer-offers-m3-ultra-mac-studio-with-original-highest-ram-configuration/),
+[VideoCardz](https://videocardz.com/newz/apple-removes-high-memory-mac-studio-m3-ultra-options-96gb-is-now-the-only-configuration),
+[Cult of Mac](https://www.cultofmac.com/news/apple-quietly-kills-512gb-m3-ultra-mac-studio-option).
+
+**This matters beyond option D.** The same DRAM shortage pushed NVIDIA to raise DGX Spark
+MSRP from $3 999 to $4 699 in February 2026. High-memory machines are becoming scarcer and
+more expensive across vendors, which cuts against option E (wait) and argues for checking
+that the 128 GB M5 Max in option C is still configurable before relying on it.
 
 ### E. Wait
 
@@ -140,7 +147,7 @@ This is an estimate, not a measurement.
 | A. Do nothing | **0** | 20 t/s (DeepSeek) | yes | measured |
 | B. Second GX10 | **~48 000** | ~7–8 t/s | yes | **estimated** |
 | C. Two M5 Max | ~135 000 | 16.8 t/s | **no** | measured upstream |
-| D. Mac Studio 512 GB | ~120–150 000? | ~30+ t/s? | **no** | **unverified** |
+| D. Mac Studio 512 GB | — | — | — | **withdrawn by Apple 2026-03** |
 | E. Wait | 0 | — | yes | — |
 
 ## Recommendation
@@ -158,14 +165,14 @@ clear choice** — a third of the cost of the alternatives, best cost-per-t/s, k
 and its prefill advantage suits long-prompt agent work.
 
 Option C only made sense at US list prices excluding VAT; at Swedish prices it is not
-close. Option D is worth a quote purely because it removes all the distributed-systems
-risk, but it is the most expensive way to solve this.
+close. Option D — the one that would have removed all the distributed-systems risk — no
+longer exists, because Apple withdrew every Mac Studio memory configuration above 96 GB.
 
 ## Open questions
 
 - Has ds4 tensor parallelism ever run on CUDA/Linux? (blocks option B)
 - Do IQ2_XXS routed experts need ownership-aware TP kernels? (likely yes — same work as #717)
 - Does RoCE over ConnectX-7 satisfy ds4's RDMA expectations, or does it fall back to TCP?
-- What does a Mac Studio M3 Ultra 512 GB actually cost in Sweden?
+- Is the 128 GB M5 Max still configurable, given Apple is culling high-memory options?
 - **What does GLM 5.2 give us that DeepSeek V4 Flash does not?** Unanswered, and it
   determines whether any of this matters.
