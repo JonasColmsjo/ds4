@@ -121,7 +121,7 @@ Workarounds, in order of preference:
 
 `DS4_CUDA_NO_DERIVED_WEIGHTS=1` does *not* rescue full residency — it still OOMs.
 
-### GLM 5.2 works on gpu1 (2026-08-05)
+### GLM 5.2 works on gpu1 (2026-08-05, IQ2_XXS added 2026-08-06)
 
 **GLM 5.2 Q2_K runs correctly on gpu1, in both `ds4` and `ds4-agent`**, once the CUDA
 expert-compaction fix on `glm-streaming-experts` is built in:
@@ -133,6 +133,28 @@ DS4_CUDA_WEIGHT_CACHE_LIMIT_GB=24 ./ds4-agent \
     --non-interactive -p "..."
 ```
 Verified: "capital of France" -> `Paris`; "reverse a string" -> correct Python.
+
+**Use the IQ2_XXS build — it is smaller and about twice as fast.**
+
+| Model | Size | Generation |
+|---|---|---|
+| `GLM-5.2-UD-IQ2_XXS_RoutedIQ2XXS_blk78Q2K.gguf` | 211 GB | **0.49 t/s** (prefill 0.46) |
+| `GLM-5.2-UD-Q2_K_RoutedQ2K.gguf` | 262 GB | 0.25 t/s |
+
+IQ2_XXS needed two CUDA fixes, both on `glm-iq2xxs-experts`:
+
+1. GLM's routed-MoE kernels are Q2_K-only, so IQ2_XXS was rejected at the type gate.
+   The vendored MMQ tier already implements IQ2_XXS MoE (DeepSeek uses it on this same
+   box) and its layout contract matches GLM exactly, so gate/up now dispatch through
+   `ds4_mmq_iq2_xxs_moe_pair`, then SwiGLU + router weights, then down per (token, slot).
+   The fused `gate_up_mid_vec` entry cannot be used: it is hardcoded to
+   `n_expert_used == 6` and GLM uses 8. Decode needs no separate work --
+   `..._one_tensor` delegates to the batch entry with `n_tokens=1`.
+2. `glm_graph_layer_uses_generic_routed_moe()` diverted IQ2_XXS layers to the generic
+   routed path, which needs `batch_routed_*` buffers that are not wired up when a shared
+   prefill workspace is in use, so every routed layer failed before reaching a kernel.
+   That predicate existed because the GLM path could not do IQ2_XXS, which is no longer
+   true on CUDA. Metal and ROCm still use the generic path.
 
 **`DS4_CUDA_WEIGHT_CACHE_LIMIT_GB` is mandatory.** The CUDA weight cache defaults to
 unbounded (`UINT64_MAX`); on unified memory it grows into system RAM until the host
