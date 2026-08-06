@@ -93,6 +93,42 @@ still exist in `antirez/deepseek-v4-gguf`, so nothing 404'd and nothing warned u
 On DeepSeek's own numbers 0731 moves **Terminal-Bench 2.1 from 61.8 to 82.7** — the single
 largest capability change available to this box, and it costs a download.
 
+### What the upgrade actually buys
+
+The 0731 card carries a direct head-to-head against the preview — the checkpoint gpu1 is
+running. All nine benchmarks it reports are agentic, and all nine improve:
+
+| Benchmark              | Preview (ours) | 0731 | Delta      |
+| ---------------------- | -------------- | ---- | ---------- |
+| DeepSWE                | 7.3            | 54.4 | **+47.1**  |
+| Cybergym               | 38.7           | 76.7 | **+38.0**  |
+| DSBench-Hard           | 25.8           | 59.6 | **+33.8**  |
+| DSBench-FullStack      | 37.0           | 68.7 | **+31.7**  |
+| Terminal-Bench 2.1     | 61.8           | 82.7 | **+20.9**  |
+| Toolathlon-Verified    | 49.7           | 70.3 | **+20.6**  |
+| AutomationBench Public | 10.8           | 25.1 | **+14.3**  |
+| NL2Repo                | 39.4           | 54.2 | **+14.8**  |
+| Agents' Last Exam      | 15.8           | 25.2 | **+9.4**   |
+
+DeepSeek describes 0731 as "the official release of DeepSeek-V4-Flash, superseding the
+preview version, with substantially enhanced agentic capabilities". Parameters go 291B to
+304B; the card notes 0731 shares its structure with DeepSeek-V4-Flash-DSpark and carries an
+attached speculative-decoding module, which plausibly accounts for most of the +13B. It
+also adds three reasoning-effort levels (`low`, `high`, `max`).
+
+**Two honest caveats.** These are DeepSeek's own numbers — though a within-family
+before/after is far more trustworthy than a cross-vendor table, since the harness is
+presumably held constant. And the coverage is one-sided: the preview card reports 23
+benchmarks spanning knowledge, reasoning and long context; the 0731 card reports only these
+nine agentic ones. **No benchmark appears on both cards outside this comparison table**, so
+there is no public evidence either way about MMLU-Pro, GPQA, LiveCodeBench or long-context
+behaviour on 0731. The upgrade is well-evidenced for agent work specifically, which is what
+we use the box for; treat everything else as unmeasured.
+
+For the record, this also explains the 384K figure that confused an earlier draft of
+`GLM-5.2-RESIDENT-OPTIONS.md`: 384K is 0731's **recommended maximum output length** at high
+reasoning effort, not its context window. The context window is 1M, as the GGUF header says.
+
 ### Run the check
 
 ```bash
@@ -142,8 +178,8 @@ ssh gpu1 'python3 ~/repos/ds4/scripts/gguf-arch.py ~/models/*.gguf'     # on the
 ```
 
 Useful because model cards and hosted APIs disagree with the weights. Both our GGUFs
-declare `context_length = 1048576`, for instance, while the published card for one of them
-advertises 384K.
+declare `context_length = 1048576`, for instance, while a published card advertises 384K —
+which turns out to be a recommended maximum *output* length, not a context window.
 
 ## Notes
 

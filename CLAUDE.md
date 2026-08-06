@@ -346,11 +346,14 @@ for GLM) and why. Symlinked to `gpu1:~/LLM.md`, which is where it used to live.
 measured numbers, costs in SEK and the open questions that gate each.
 
 **Short version, revised 2026-08-06 after the capability research: do not buy.** GLM 5.2
-and DeepSeek V4 Flash 0731 are within noise on capability (Artificial Analysis 51 vs 50)
-and DeepSeek wins the agentic and tool-use benchmarks; GLM's only clear edge is its 1M
-context window. On top of that, neither paid option can serve `ds4-server` or `ds4-agent`
-(see below). Two free fixes come first: the 0731 checkpoint, and a much larger GLM expert
-cache (`--ssd-streaming-cache-experts 30GB` currently runs with 83 GB free).
+shows no clear capability advantage over DeepSeek V4 Flash 0731 while spending 2.5x the
+parameters and ~4x the activated compute per token (~40B vs ~10B), and both GGUFs have the
+same 1M context window — GLM has no context edge. The head-to-head benchmarks are
+DeepSeek's own and no independent source scoring both models could be found, so the
+conclusion rests on the architecture and the blocker below rather than on the benchmark
+table. On top of that, neither paid option can serve `ds4-server` or `ds4-agent` (see
+above). Two free fixes come first: the 0731 checkpoint, and a much larger GLM expert cache
+(`--ssd-streaming-cache-experts 30GB` currently runs with 83 GB free).
 
 ## Related
 

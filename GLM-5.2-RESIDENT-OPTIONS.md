@@ -3,12 +3,17 @@
 Internal decision note, 2026-08-06. Lives on `gizur-patches` only.
 
 > **Conclusion (revised 2026-08-06, after the capability research): do not buy.**
-> GLM 5.2 and DeepSeek V4 Flash are within noise of each other on capability
-> (Artificial Analysis 51 vs 50), and DeepSeek wins the agentic benchmarks that
-> match how we use the box. Separately, `ds4-server` and `ds4-agent` **cannot use
-> a second machine at all** — multi-machine tensor parallelism is `ds4`-CLI-only —
-> so option B would not accelerate any workload we actually run. Two free fixes
-> (the 0731 checkpoint, and a bigger expert cache) come first. Details below.
+> GLM 5.2 shows no clear capability advantage over DeepSeek V4 Flash, while spending
+> 2.5x the parameters and ~4x the activated compute per token, and the two have the
+> same 1M context window. Separately, `ds4-server` and `ds4-agent` **cannot use a
+> second machine at all** — multi-machine tensor parallelism is `ds4`-CLI-only — so
+> option B would not accelerate any workload we actually run. Two free fixes (the 0731
+> checkpoint, and a bigger expert cache) come first.
+>
+> Caveat on the evidence: the head-to-head numbers below are DeepSeek's own, and no
+> independent source scoring both models could be found. The conclusion rests mainly on
+> the architecture and the `ds4-server` blocker, which are verified, rather than on the
+> benchmark table, which is not.
 
 ## Where we are today
 
@@ -35,12 +40,12 @@ on a superseded checkpoint, and the GLM row is measured with a starved expert ca
 This is the question the first version of this note left open. It is now answered, and it
 removes most of the motivation for spending anything.
 
-Head-to-head. The GLM column is taken from DeepSeek's own model card, so read it as
-vendor-selected; the Artificial Analysis row is the neutral one.
+Head-to-head. **Every row except the first comes from DeepSeek's own model card**, so it is
+a vendor-selected set. See the evidence-quality warning below before relying on it.
 
 | Benchmark                 | GLM 5.2 | DeepSeek V4 Flash 0731 | Winner   |
 | ------------------------- | ------- | ---------------------- | -------- |
-| Artificial Analysis Index | 51      | 50                     | tie      |
+| Artificial Analysis Index | 51 (?)  | 50                     | contested |
 | Terminal-Bench 2.1        | 81.0    | 82.7                   | DeepSeek |
 | DeepSWE                   | 46.2    | 54.4                   | DeepSeek |
 | NL2Repo                   | 48.9    | 54.2                   | DeepSeek |
@@ -51,16 +56,61 @@ vendor-selected; the Artificial Analysis row is the neutral one.
 | Agents' Last Exam         | 23.8    | 25.2                   | DeepSeek |
 | GPQA Diamond              | 91.2    | 90.1                   | GLM      |
 
-Reported by only one side:
+Reported by only one side, so not comparable:
 
-| Model                  | Strengths not directly comparable                                     |
+| Model                  | Reported alone                                                        |
 | ---------------------- | --------------------------------------------------------------------- |
-| GLM 5.2                | **1M context**, AIME 2026 99.2, HLE 40.5 (54.7 w/ tools), SWE-bench Pro 62.1 |
-| DeepSeek V4 Flash 0731 | LiveCodeBench 91.6, Codeforces 3206, SWE-bench Verified 79.0, MMLU-Pro 87.5, 384K context |
+| GLM 5.2                | AIME 2026 99.2, HLE 40.5 (54.7 w/ tools), SWE-bench Pro 62.1           |
+| DeepSeek V4 Flash 0731 | LiveCodeBench 91.6, Codeforces 3206, SWE-bench Verified 79.0, MMLU-Pro 87.5 |
 
-**Read: they are a tie on general capability, and DeepSeek wins agentic and tool-use.**
-GLM is 753B parameters against ~304B and gets one point of Artificial Analysis index for
-it. GLM's real differentiator is the 1M context window, not raw capability.
+**How good is this evidence? Weaker than it looks.** Two independent research passes
+failed to find *any* third party scoring both models on the same benchmark. LiveCodeBench,
+LMArena, Aider, SWE-rebench and OpenCompass were unreachable, 404, or did not list them.
+Worse, the one apparently neutral number is contested: one pass read GLM 5.2 at 51 on
+Artificial Analysis, a second could not find GLM 5.2 on that site at all. Treat the table
+as DeepSeek's marketing until an independent source appears. The maths and reasoning
+benchmarks GLM leads on — AIME, HLE — have no DeepSeek counterpart published, so GLM may
+well be ahead there and we would not know.
+
+### Architecture, read from the GGUFs we actually run
+
+`just gguf-arch` on gpu1's two files, corroborated against both HuggingFace `config.json`s:
+
+|                          | GLM 5.2 (`glm-dsa`) | DeepSeek V4 Flash (`deepseek4`) |
+| ------------------------ | ------------------- | ------------------------------- |
+| Blocks (excl. nextn)     | 78 (3 dense)        | 42                              |
+| Embedding length         | 6144                | 4096                            |
+| Routed experts           | 256                 | 256                             |
+| **Experts used / token** | **8**               | **6**                           |
+| Shared experts           | 1                   | 1                               |
+| Expert FFN width         | 2048                | 2048                            |
+| **Context length**       | **1 048 576**       | **1 048 576**                   |
+| Attn heads / KV heads    | 64 / 1              | 64 / 1                          |
+| Sparse-indexer top-k     | 2048                | 512                             |
+| Total parameters         | 753B                | ~304B                           |
+| **Active per token**     | **~40B**            | **~10B**                        |
+
+Two things follow, and both matter more than the benchmark table.
+
+**GLM has no context advantage.** Both GGUFs declare a 1 048 576-token context. An earlier
+version of this note claimed GLM's differentiator was 1M against DeepSeek's 384K; that 384K
+figure came from a hosted-API page, not from the weights, and is wrong for what we run.
+
+**GLM burns about 4x the compute per token for a tie.** The MoE term alone is
+9 active experts x 3 x 6144 x 2048 x 75 layers = 25.5B for GLM against
+7 x 3 x 4096 x 2048 x ~40 layers = 7.0B for DeepSeek. Exact totals are approximate —
+both models use MLA with LoRA-factored attention, which is awkward to count — but the
+ratio is robust. This also explains the decode gap mechanically: GLM would be far slower
+than DeepSeek even fully resident, quite apart from streaming.
+
+**So the surprise is real.** GLM spends 2.5x the parameters and ~4x the activated compute
+and does not clearly win. Scale is not the explanation, and neither is architecture. What
+is left is data and post-training — supported by DeepSeek's own preview-to-0731 bump, which
+moved Terminal-Bench 20.9 points and DeepSWE 47.1 points for only +13B parameters
+(291B to 304B, most of which appears to be the attached speculative-decoding module),
+against roughly 2 points from the 5.3x parameter jump from Flash to PRO. DeepSeek's card
+makes the same point explicitly: 0731 "outperforms DeepSeek-V4-Pro (Preview) on all
+benchmarks despite smaller activated parameter count".
 
 Sources: [GLM 5.2 model card](https://huggingface.co/zai-org/GLM-5.2),
 [DeepSeek V4 Flash 0731 model card](https://huggingface.co/deepseek-ai/DeepSeek-V4-Flash-0731),
@@ -155,7 +205,8 @@ axis; bandwidth-per-krona for decode and compute-per-krona for prefill are the r
   capability section. And it has not yet been tried at its best: the 0731 checkpoint and
   DSpark are both free and both unapplied.
 
-**Against:** GLM remains impractical for agent runs, and we give up GLM's 1M context.
+**Against:** GLM remains impractical for agent runs. Note we give up nothing on context —
+both GGUFs are 1M.
 
 **This is the default, and the bar the paid options must clear. Nothing below clears it.**
 
@@ -293,5 +344,8 @@ longer exists, because Apple withdrew every Mac Studio memory configuration abov
 - Is the 128 GB M5 Max still configurable, given Apple is culling high-memory options?
 - How much does IQ2_XXS cost each model against its BF16 benchmark scores? (measurable
   locally, see step 3)
-- ~~What does GLM 5.2 give us that DeepSeek V4 Flash does not?~~ **Answered 2026-08-06: a
-  1M context window, and essentially nothing else.**
+- ~~What does GLM 5.2 give us that DeepSeek V4 Flash does not?~~ **Answered 2026-08-06: on
+  the available evidence, nothing we can demonstrate.** Not context — both GGUFs are 1M.
+  Not efficiency — GLM costs ~4x the activated compute. Possibly maths and hard reasoning,
+  where GLM reports AIME 2026 99.2 and HLE 40.5 and DeepSeek publishes no counterpart; that
+  remains the one place an advantage could still be hiding.
