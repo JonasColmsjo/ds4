@@ -26,6 +26,14 @@ ask model prompt:
     esac
     ssh gpu1 "cd ~/repos/ds4 && DS4_CUDA_WEIGHT_CACHE_LIMIT_GB=24 ./ds4-agent -m $m $flags -c 8192 --temp 0 --non-interactive -p '{{prompt}}'"
 
+# Check gpu1's GGUFs against download_model.sh: just models [--remote] [--host H] [--models-dir D] [--want VARS]
+models *args:
+    python3 scripts/check-models.py {{args}}
+
+# Dump architecture metadata from a GGUF header: just gguf-arch FILE [FILE...]
+gguf-arch *args:
+    python3 scripts/gguf-arch.py {{args}}
+
 # Full usage reference
 docs:
     #!/usr/bin/env bash
@@ -53,6 +61,12 @@ docs:
       ds4flash.gguf in the repo root is a symlink whose name lies — pass -m explicitly.
       The deepseek GGUF is the superseded pre-0731 checkpoint; see CLAUDE.md for the
       upgrade (Terminal-Bench 2.1 61.8 -> 82.7, plus DSpark speculative decoding).
+
+      just models              are gpu1's GGUFs the ones download_model.sh expects?
+      just models --remote     also list what is published on Hugging Face
+      just gguf-arch F.gguf    architecture from a GGUF header (experts, ctx, dims)
+      Exit 1 from `just models` means something is stale or missing. Run it after
+      every upstream rebase — checkpoint renames are how the drift happened before.
 
     ALWAYS set DS4_CUDA_WEIGHT_CACHE_LIMIT_GB. The CUDA weight cache defaults to
     unbounded and on unified memory grows into system RAM until the host wedges and

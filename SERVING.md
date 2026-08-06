@@ -46,14 +46,8 @@ expert cache 25.35 + prefill reserve 4.64), 83 GB still free, `/v1/models` repor
 
 ### DeepSeek V4 Flash (87 GB, resident — the fast one)
 
-> **This is the superseded pre-0731 checkpoint. Upgrade it.** `~/models/` holds
-> `...chat-v2-imatrix.gguf` with **no `-0731` suffix**. Upstream commit `ae504c9`
-> (2026-08-04 12:26) replaced exactly that filename with the `-0731` variant; our copy was
-> fetched at 10:53, ~1.5 h earlier. On DeepSeek's own numbers 0731 moves **Terminal-Bench
-> 2.1 from 61.8 to 82.7**. Fix with `./download_model.sh ds4f-q2` (81 GB; 505 GB free on
-> gpu1), and take `ds4f-dspark` (~6 GB) at the same time for speculative decoding —
-> `--dspark`/`--mtp` are supported by `ds4-server` and `ds4-agent`, and DSpark only works
-> with 0731. See `GLM-5.2-RESIDENT-OPTIONS.md`.
+> **gpu1 is on the superseded pre-0731 checkpoint. Verified 2026-08-06 with
+> `just models`.** See "Checking for model updates" below for the upgrade.
 
 ```bash
 cd ~/repos/ds4 && DS4_CUDA_WEIGHT_CACHE_LIMIT_GB=48 ./ds4-server \
@@ -88,7 +82,70 @@ can be neutral or slower on low-yield prompts — it is opt-in for that reason.
 *within one box* — not across hosts. Upstream says the same in its README. This is why a
 second GB10 would not accelerate anything served from this file.
 
-### Notes
+### Checking for model updates
+
+**Answer as of 2026-08-06: no, gpu1 does not have the latest Flash GGUF.**
+`~/models/` holds `DeepSeek-V4-Flash-IQ2XXS-w2Q2K-AProjQ8-SExpQ8-OutQ8-chat-v2-imatrix.gguf`
+with **no `-0731` suffix**. Upstream commit `ae504c9` (2026-08-04 12:26) renamed that exact
+file to the `-0731` variant; our copy was fetched at 10:53, about 1.5 h earlier. Both names
+still exist in `antirez/deepseek-v4-gguf`, so nothing 404'd and nothing warned us.
+
+On DeepSeek's own numbers 0731 moves **Terminal-Bench 2.1 from 61.8 to 82.7** — the single
+largest capability change available to this box, and it costs a download.
+
+### Run the check
+
+```bash
+just models              # gpu1's GGUFs vs the canonical names in download_model.sh
+just models --remote     # also list what is actually published on Hugging Face
+```
+
+Exit status is **1** when anything is stale or missing, so it works in a script or a cron
+job. It checks three layers:
+
+| Layer                  | Question it answers                                              |
+| ---------------------- | ---------------------------------------------------------------- |
+| local vs canonical     | do gpu1's files match the `*_FILE` names in `download_model.sh`?  |
+| canonical vs published | has Hugging Face gained a checkpoint our tree does not reference? |
+| canonical vs upstream  | did antirez rename anything since our last rebase?                |
+
+The third is a `git` check the script prints as a reminder:
+
+```bash
+git fetch upstream && git log upstream/main --oneline -20 -- download_model.sh
+```
+
+**Run `just models` after every upstream rebase.** Filename drift is silent — the old GGUF
+keeps loading and serving perfectly, it is just an older model.
+
+Other hosts: `just models --host loq --models-dir /mnt/seagate1/gguf`. What the box is
+expected to hold is `--want` (default: Flash q2, DSpark, GLM IQ2_XXS).
+
+### Apply the upgrade
+
+```bash
+ssh gpu1 'cd ~/repos/ds4 && git pull --ff-only && DS4_GGUF_DIR=~/models ./download_model.sh ds4f-q2 && DS4_GGUF_DIR=~/models ./download_model.sh ds4f-dspark'
+```
+
+81 GB + ~6 GB against 505 GB free. Then update the `-m` paths above and in the justfile,
+and re-run `just models` to confirm. Keep or delete the old GGUF deliberately — nothing
+removes it for you, and `just ask deepseek` still points at it until you change it.
+
+### Inspecting a GGUF
+
+`just gguf-arch FILE` prints architecture straight from the file's header — expert counts,
+context length, layer and embedding dimensions — without loading the model:
+
+```bash
+just gguf-arch ~/models/GLM-5.2-UD-IQ2_XXS_RoutedIQ2XXS_blk78Q2K.gguf   # from the laptop
+ssh gpu1 'python3 ~/repos/ds4/scripts/gguf-arch.py ~/models/*.gguf'     # on the box
+```
+
+Useful because model cards and hosted APIs disagree with the weights. Both our GGUFs
+declare `context_length = 1048576`, for instance, while the published card for one of them
+advertises 384K.
+
+## Notes
 
 - **Port 8000** is free as of 2026-08-06 (the python service that held it is gone). Use
   `--port 8010` if something else takes it.
