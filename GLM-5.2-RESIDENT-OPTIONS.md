@@ -2,6 +2,14 @@
 
 Internal decision note, 2026-08-06. Lives on `gizur-patches` only.
 
+> **Conclusion (revised 2026-08-06, after the capability research): do not buy.**
+> GLM 5.2 and DeepSeek V4 Flash are within noise of each other on capability
+> (Artificial Analysis 51 vs 50), and DeepSeek wins the agentic benchmarks that
+> match how we use the box. Separately, `ds4-server` and `ds4-agent` **cannot use
+> a second machine at all** — multi-machine tensor parallelism is `ds4`-CLI-only —
+> so option B would not accelerate any workload we actually run. Two free fixes
+> (the 0731 checkpoint, and a bigger expert cache) come first. Details below.
+
 ## Where we are today
 
 GLM 5.2 **works** on gpu1 (ASUS Ascent GX10, GB10, 128 GB unified) but only via SSD
@@ -17,6 +25,84 @@ All measured on our hardware. Streaming reads experts from NVMe every token at a
 sustained ~3 GB/s, which is why decode is ~40x slower than resident.
 
 **A 22 KB analysis report takes ~7 hours at 0.49 t/s.** That is the practical problem.
+
+**Both numbers above are suspect, in opposite directions.** The DeepSeek row is measured
+on a superseded checkpoint, and the GLM row is measured with a starved expert cache. See
+"Two free fixes" below.
+
+## Capability: what the benchmarks say
+
+This is the question the first version of this note left open. It is now answered, and it
+removes most of the motivation for spending anything.
+
+Head-to-head. The GLM column is taken from DeepSeek's own model card, so read it as
+vendor-selected; the Artificial Analysis row is the neutral one.
+
+| Benchmark                 | GLM 5.2 | DeepSeek V4 Flash 0731 | Winner   |
+| ------------------------- | ------- | ---------------------- | -------- |
+| Artificial Analysis Index | 51      | 50                     | tie      |
+| Terminal-Bench 2.1        | 81.0    | 82.7                   | DeepSeek |
+| DeepSWE                   | 46.2    | 54.4                   | DeepSeek |
+| NL2Repo                   | 48.9    | 54.2                   | DeepSeek |
+| Toolathlon-Verified       | 59.9    | 70.3                   | DeepSeek |
+| AutomationBench Public    | 12.9    | 25.1                   | DeepSeek |
+| DSBench-FullStack         | 61.8    | 68.7                   | DeepSeek |
+| DSBench-Hard              | 54.5    | 59.6                   | DeepSeek |
+| Agents' Last Exam         | 23.8    | 25.2                   | DeepSeek |
+| GPQA Diamond              | 91.2    | 90.1                   | GLM      |
+
+Reported by only one side:
+
+| Model                  | Strengths not directly comparable                                     |
+| ---------------------- | --------------------------------------------------------------------- |
+| GLM 5.2                | **1M context**, AIME 2026 99.2, HLE 40.5 (54.7 w/ tools), SWE-bench Pro 62.1 |
+| DeepSeek V4 Flash 0731 | LiveCodeBench 91.6, Codeforces 3206, SWE-bench Verified 79.0, MMLU-Pro 87.5, 384K context |
+
+**Read: they are a tie on general capability, and DeepSeek wins agentic and tool-use.**
+GLM is 753B parameters against ~304B and gets one point of Artificial Analysis index for
+it. GLM's real differentiator is the 1M context window, not raw capability.
+
+Sources: [GLM 5.2 model card](https://huggingface.co/zai-org/GLM-5.2),
+[DeepSeek V4 Flash 0731 model card](https://huggingface.co/deepseek-ai/DeepSeek-V4-Flash-0731),
+[Artificial Analysis](https://artificialanalysis.ai/models).
+
+**Caveat, unresolved:** every number above is for the BF16 weights. We run both at
+IQ2_XXS. No quantitative 2-bit degradation data was found for either model. It does not
+differentiate them — both are quantized the same way — but it does mean the absolute
+scores are optimistic for both. `gguf-tools/quality-testing/` can measure this locally for
+free: it has tracked 100-prompt fixtures for GLM 5.2, Flash **and** PRO, and scores a local
+GGUF by NLL against the hosted API's continuations. No results have ever been committed.
+
+## Two free fixes, both untried
+
+Neither costs anything, and both change the numbers this decision is based on.
+
+### 1. gpu1 is running a superseded DeepSeek checkpoint
+
+`gpu1:~/models/` holds `DeepSeek-V4-Flash-IQ2XXS-...-chat-v2-imatrix.gguf` — **no `-0731`
+suffix.** Upstream commit `ae504c9` (2026-08-04 12:26) replaced exactly that filename with
+the `-0731` variant; our copy was fetched at 10:53, about 1.5 hours earlier.
+
+That is not a cosmetic bump. On DeepSeek's own numbers the 0731 release moves
+**Terminal-Bench 2.1 from 61.8 to 82.7**, and it is the 0731 numbers that beat GLM in the
+table above. Our entire DeepSeek baseline is measured on the preview.
+
+The fix is `./download_model.sh ds4f-q2` (81 GB, against 505 GB free on gpu1). While there,
+`ds4f-dspark` (~6 GB) enables DSpark speculative decoding — and unlike tensor parallelism,
+`--dspark`/`--mtp` **are** wired into `ds4-server` and `ds4-agent`, not just the CLI.
+DSpark is checkpoint-specific and only works with 0731.
+
+### 2. The GLM expert cache is starved
+
+`SERVING.md` runs GLM with `--ssd-streaming-cache-experts 30GB` and records **83 GB still
+free**. Upstream's auto budget is "80% working set minus non-routed weights", far above
+30 GB. `ds4_help.c` also notes GLM **demand-fills unless `--ssd-streaming-preload-experts`
+is passed explicitly**, so the cache additionally starts cold.
+
+Upstream measures one M5 Max streaming this same GGUF at **4.8 t/s against our 0.49 t/s**.
+Some of that 10x is Mac memory bandwidth and a faster SSD, but cache residency is a real
+lever we have simply never pulled. Raise it incrementally — overshooting the weight cache
+is what cost four power cycles.
 
 ## The constraint
 
@@ -65,11 +151,13 @@ axis; bandwidth-per-krona for decode and compute-per-krona for prefill are the r
 - Keeps CUDA, which gpu1 also uses for `micromamba-vllm-k3`, the SGLang proxy behind
   `claude-switch local`, and the distillation work.
 - GLM stays available at 0.49 t/s for things that specifically need it.
+- **The benchmarks say this is also the more capable option for agent work** — see the
+  capability section. And it has not yet been tried at its best: the 0731 checkpoint and
+  DSpark are both free and both unapplied.
 
-**Against:** GLM remains impractical for agent runs.
+**Against:** GLM remains impractical for agent runs, and we give up GLM's 1M context.
 
-**This is the default, and the bar the paid options must clear.** We have not yet
-demonstrated that GLM gives us anything DeepSeek does not.
+**This is the default, and the bar the paid options must clear. Nothing below clears it.**
 
 ### B. Second ASUS Ascent GX10, tensor parallel
 
@@ -84,7 +172,22 @@ demonstrated that GLM gives us anything DeepSeek does not.
 **Estimated decode ~7–8 t/s** (16.8 t/s Mac TP figure scaled by the 0.46 decode ratio).
 This is an estimate, not a measurement.
 
-**Against — and this is the real risk:**
+**Against — the blocker, found 2026-08-06:**
+
+**`ds4-server` and `ds4-agent` cannot use a second machine at all.** Multi-machine tensor
+parallelism is parsed by `ds4_tp_parse_cli_arg()`, and the only caller is `ds4_cli.c`
+(line 1816). `ds4_server.c` and `ds4_agent.c` accept just `--cuda-tensor-parallel`, which
+splits across GPUs *inside one box*. Pipeline parallelism is the same story:
+`ds4_dist_parse_cli_arg()` is called from `ds4_cli.c`, `ds4_bench.c` and `ds4_eval.c` only.
+Upstream's README states it plainly: *"Tensor parallel roles are currently exposed by the
+`ds4` CLI, not by `ds4-server` or `ds4-agent`."*
+
+So ~48 000 SEK buys resident GLM **on the bare `ds4` CLI only** — no `claude-switch local`
+backend, no `ds4-agent` runs, no `just ds4 analyze`. Every workload that motivates the
+purchase is precisely the set that cannot use it. This would have to be fixed upstream, or
+by us, before the hardware is worth anything.
+
+**Against — the risks already known:**
 - ds4's two-machine TP is documented and measured **only for Thunderbolt-connected Macs**.
   RoCE over the ConnectX-7 QSFP ports is unexercised. gpu1's port is currently unpopulated
   (`cx7-pcie-hotplug: Cable removal`).
@@ -103,6 +206,9 @@ This is an estimate, not a measurement.
 - The validated configuration: Thunderbolt 5 RDMA is what ds4's TP was built and tested on.
 
 **Against:**
+- **The `ds4-server` / `ds4-agent` blocker in option B applies here too.** It is a property
+  of ds4's CLI surface, not of the hardware — two Macs would also serve GLM only through
+  the bare `ds4` binary.
 - ~3x the cost of option B for ~2x the decode.
 - **Loses CUDA entirely.** vLLM, SGLang, the distill work do not run on Metal. This is a
   large hidden cost that the t/s numbers hide.
@@ -142,27 +248,36 @@ that the 128 GB M5 Max in option C is still configurable before relying on it.
 
 ## Cost summary
 
-| Option | Net cost (SEK) | Decode | CUDA kept | Confidence |
-|---|---|---|---|---|
-| A. Do nothing | **0** | 20 t/s (DeepSeek) | yes | measured |
-| B. Second GX10 | **~48 000** | ~7–8 t/s | yes | **estimated** |
-| C. Two M5 Max | ~135 000 | 16.8 t/s | **no** | measured upstream |
-| D. Mac Studio 512 GB | — | — | — | **withdrawn by Apple 2026-03** |
-| E. Wait | 0 | — | yes | — |
+| Option                   | Net cost (SEK) | Decode            | CUDA kept | Works in server/agent? | Confidence               |
+| ------------------------ | -------------- | ----------------- | --------- | ---------------------- | ------------------------ |
+| A. Do nothing            | **0**          | 20 t/s (DeepSeek) | yes       | **yes**                | measured                 |
+| B. Second GX10           | ~48 000        | ~7–8 t/s          | yes       | **no — CLI only**      | estimated                |
+| C. Two M5 Max            | ~135 000       | 16.8 t/s          | **no**    | **no — CLI only**      | measured upstream        |
+| D. Mac Studio 512 GB     | —              | —                 | —         | —                      | withdrawn by Apple 2026-03 |
+| E. Wait                  | 0              | —                 | yes       | —                      | —                        |
 
 ## Recommendation
 
-**Do not spend yet.** Two free steps first, in this order:
+**Do not spend.** The case for buying rested on GLM being materially better than DeepSeek,
+and it is not — the two are a tie on general capability and DeepSeek wins agentic and
+tool-use. Even if GLM *were* better, options B and C cannot deliver it to `ds4-server` or
+`ds4-agent`, which is where the work happens.
 
-1. **Run a real workload on DeepSeek resident** (an edrkit-style analysis at ~20 t/s).
-   If DeepSeek does the job, every option above is moot. This is the cheapest and most
-   informative experiment available, and it has not been done.
-2. **Ask antirez on PR #717 whether two-machine TP has ever run on CUDA.** Free, and it
-   collapses most of option B's risk either way.
+Three free steps, in this order:
 
-If GLM proves genuinely necessary *and* CUDA TP is viable, **option B (second GX10) is the
-clear choice** — a third of the cost of the alternatives, best cost-per-t/s, keeps CUDA,
-and its prefill advantage suits long-prompt agent work.
+1. **Install the 0731 DeepSeek checkpoint and DSpark** (`./download_model.sh ds4f-q2` and
+   `ds4f-dspark`). Largest capability gain available, costs a download, and re-baselines
+   option A on the model the benchmarks actually describe.
+2. **Raise the GLM expert cache** toward the 83 GB of measured headroom, and try
+   `--ssd-streaming-preload-experts`. Incrementally — mind `DS4_CUDA_WEIGHT_CACHE_LIMIT_GB`.
+   If this gets GLM to a few t/s, the "GLM is impractical" premise weakens without spending.
+3. **Score the IQ2_XXS damage locally** with `gguf-tools/quality-testing/` against the
+   tracked `glm52-openrouter-100` and `flash` fixtures. Free, and it is the one number
+   nobody publishes.
+
+Only if all three land and GLM still proves necessary does hardware come back on the table
+— and then the first question is no longer "which box" but "can `ds4-server` drive two
+machines at all".
 
 Option C only made sense at US list prices excluding VAT; at Swedish prices it is not
 close. Option D — the one that would have removed all the distributed-systems risk — no
@@ -170,9 +285,13 @@ longer exists, because Apple withdrew every Mac Studio memory configuration abov
 
 ## Open questions
 
-- Has ds4 tensor parallelism ever run on CUDA/Linux? (blocks option B)
+- **Would upstream accept multi-machine TP in `ds4-server`/`ds4-agent`?** This now gates
+  options B and C entirely, and outranks every question below.
+- Has ds4 tensor parallelism ever run on CUDA/Linux? (also blocks option B)
 - Do IQ2_XXS routed experts need ownership-aware TP kernels? (likely yes — same work as #717)
 - Does RoCE over ConnectX-7 satisfy ds4's RDMA expectations, or does it fall back to TCP?
 - Is the 128 GB M5 Max still configurable, given Apple is culling high-memory options?
-- **What does GLM 5.2 give us that DeepSeek V4 Flash does not?** Unanswered, and it
-  determines whether any of this matters.
+- How much does IQ2_XXS cost each model against its BF16 benchmark scores? (measurable
+  locally, see step 3)
+- ~~What does GLM 5.2 give us that DeepSeek V4 Flash does not?~~ **Answered 2026-08-06: a
+  1M context window, and essentially nothing else.**

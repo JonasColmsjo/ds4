@@ -103,6 +103,15 @@ For downloads: `DS4_GGUF_DIR=~/models ./download_model.sh <target>`.
 "DeepSeek V4 Flash", but `download_model.sh` repoints it at whatever you last
 downloaded, GLM included. Prefer explicit `-m`.
 
+**gpu1 is on the superseded pre-0731 Flash checkpoint (2026-08-06, not yet fixed).**
+`~/models/DeepSeek-V4-Flash-IQ2XXS-...-chat-v2-imatrix.gguf` has no `-0731` suffix.
+Upstream `ae504c9` (2026-08-04 12:26) renamed exactly that file to the `-0731` variant;
+we fetched at 10:53, ~1.5 h before. 0731 is a large agentic improvement — Terminal-Bench
+2.1 **61.8 → 82.7** on DeepSeek's numbers — and it is the checkpoint that outscores GLM 5.2.
+Upgrade with `DS4_GGUF_DIR=~/models ./download_model.sh ds4f-q2` (81 GB, 505 GB free), and
+take `ds4f-dspark` (~6 GB) with it: DSpark speculative decoding is checkpoint-specific to
+0731, and `--dspark`/`--mtp` work in `ds4-server` and `ds4-agent`.
+
 ## Build and deploy
 
 **Always `make cuda-spark`** (sm_121 / compute_121a) — plain `make` builds the wrong
@@ -142,6 +151,20 @@ terminal, so the warning will not appear in a captured stdout log — use
 `ds4-agent --trace FILE` to see it.
 
 ## Known upstream issues (not yet patched)
+
+### Multi-machine parallelism is `ds4`-CLI-only — not in `ds4-server` or `ds4-agent`
+
+Verified 2026-08-06. `ds4_tp_parse_cli_arg()` (two-machine tensor parallelism) has exactly
+one caller, `ds4_cli.c:1816`. `ds4_dist_parse_cli_arg()` (pipeline parallelism) is called
+only from `ds4_cli.c`, `ds4_bench.c` and `ds4_eval.c`. `ds4_server.c` and `ds4_agent.c`
+accept `--cuda-tensor-parallel` only, which splits across GPUs **inside one box**.
+Upstream's README concurs: *"Tensor parallel roles are currently exposed by the `ds4` CLI,
+not by `ds4-server` or `ds4-agent`."*
+
+**This is why a second GB10 is not worth buying.** Every workload that motivates it —
+`claude-switch local`, `ds4-agent` runs, `just ds4 analyze` — runs in a binary that cannot
+address a second machine. Grep before assuming a flag in the README applies to all four
+binaries; `--dspark`/`--mtp`, by contrast, *are* wired into all of them.
 
 ### Aligned-artifact build has no memory budget check
 
@@ -320,8 +343,14 @@ for GLM) and why. Symlinked to `gpu1:~/LLM.md`, which is where it used to live.
 
 `GLM-5.2-RESIDENT-OPTIONS.md` — options for running GLM 5.2 resident rather than streamed
 (second GX10 with tensor parallelism, two M5 Max, Mac Studio 512 GB, or do nothing), with
-measured numbers, costs in SEK and the open questions that gate each. Short version: do
-nothing until we have tested whether DeepSeek at ~20 t/s already suffices.
+measured numbers, costs in SEK and the open questions that gate each.
+
+**Short version, revised 2026-08-06 after the capability research: do not buy.** GLM 5.2
+and DeepSeek V4 Flash 0731 are within noise on capability (Artificial Analysis 51 vs 50)
+and DeepSeek wins the agentic and tool-use benchmarks; GLM's only clear edge is its 1M
+context window. On top of that, neither paid option can serve `ds4-server` or `ds4-agent`
+(see below). Two free fixes come first: the 0731 checkpoint, and a much larger GLM expert
+cache (`--ssd-streaming-cache-experts 30GB` currently runs with 83 GB free).
 
 ## Related
 

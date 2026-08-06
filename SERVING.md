@@ -35,7 +35,25 @@ expert cache 25.35 + prefill reserve 4.64), 83 GB still free, `/v1/models` repor
   GLM on CUDA at all.
 - **~0.49 t/s decode.** Fine for short questions; a long report takes hours.
 
+> **The 30GB cache is almost certainly too small — untested headroom, 2026-08-06.**
+> The run above leaves **83 GB free**. Upstream's auto budget is "80% working set minus
+> non-routed weights", far above 30 GB, and `ds4_help.c` notes GLM **demand-fills unless
+> `--ssd-streaming-preload-experts N` is passed explicitly**, so the cache also starts cold.
+> Upstream measures a single M5 Max streaming this same GGUF at **4.8 t/s against our
+> 0.49 t/s**. Some of that 10x is Mac bandwidth and a faster SSD, but cache residency is a
+> lever we have never pulled. Raise it **incrementally** and watch free memory —
+> overshooting is what cost four power cycles.
+
 ### DeepSeek V4 Flash (87 GB, resident — the fast one)
+
+> **This is the superseded pre-0731 checkpoint. Upgrade it.** `~/models/` holds
+> `...chat-v2-imatrix.gguf` with **no `-0731` suffix**. Upstream commit `ae504c9`
+> (2026-08-04 12:26) replaced exactly that filename with the `-0731` variant; our copy was
+> fetched at 10:53, ~1.5 h earlier. On DeepSeek's own numbers 0731 moves **Terminal-Bench
+> 2.1 from 61.8 to 82.7**. Fix with `./download_model.sh ds4f-q2` (81 GB; 505 GB free on
+> gpu1), and take `ds4f-dspark` (~6 GB) at the same time for speculative decoding —
+> `--dspark`/`--mtp` are supported by `ds4-server` and `ds4-agent`, and DSpark only works
+> with 0731. See `GLM-5.2-RESIDENT-OPTIONS.md`.
 
 ```bash
 cd ~/repos/ds4 && DS4_CUDA_WEIGHT_CACHE_LIMIT_GB=48 ./ds4-server \
@@ -46,6 +64,29 @@ cd ~/repos/ds4 && DS4_CUDA_WEIGHT_CACHE_LIMIT_GB=48 ./ds4-server \
 
 No `--ssd-streaming`: it fits resident, which is why it runs at **~20 t/s** — roughly 40x
 GLM. Prefer this unless something specifically needs GLM.
+
+After the 0731 upgrade, add speculative decoding:
+
+```bash
+cd ~/repos/ds4 && DS4_CUDA_WEIGHT_CACHE_LIMIT_GB=48 ./ds4-server \
+    -m ~/models/DeepSeek-V4-Flash-IQ2XXS-w2Q2K-AProjQ8-SExpQ8-OutQ8-chat-v2-imatrix-0731.gguf \
+    --mtp ~/models/DeepSeek-V4-Flash-DSpark-support-0731.gguf --dspark \
+    --ctx 100000 --kv-disk-dir /tmp/ds4-kv --kv-disk-space-mb 8192 \
+    --host 0.0.0.0 --port 8000
+```
+
+The support GGUF adds its own weights and runtime state to the memory requirement, so
+re-check the memory plan. DSpark helps most on predictable continuations such as code and
+can be neutral or slower on low-yield prompts — it is opt-in for that reason.
+
+### Multi-machine parallelism is not available here
+
+**Neither `ds4-server` nor `ds4-agent` can drive a second machine.** `ds4_tp_parse_cli_arg()`
+(two-machine tensor parallelism) is called only from `ds4_cli.c`, and
+`ds4_dist_parse_cli_arg()` (pipeline parallelism) only from `ds4_cli.c`, `ds4_bench.c` and
+`ds4_eval.c`. Both binaries accept `--cuda-tensor-parallel`, which splits across GPUs
+*within one box* — not across hosts. Upstream says the same in its README. This is why a
+second GB10 would not accelerate anything served from this file.
 
 ### Notes
 

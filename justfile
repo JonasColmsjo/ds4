@@ -20,7 +20,7 @@ ask model prompt:
     #!/usr/bin/env bash
     set -euo pipefail
     case "{{model}}" in
-        glm)      m=~/models/GLM-5.2-UD-Q2_K_RoutedQ2K.gguf; flags="--ssd-streaming --ssd-streaming-cache-experts 30GB" ;;
+        glm)      m=~/models/GLM-5.2-UD-IQ2_XXS_RoutedIQ2XXS_blk78Q2K.gguf; flags="--ssd-streaming --ssd-streaming-cache-experts 30GB" ;;
         deepseek) m=~/models/DeepSeek-V4-Flash-IQ2XXS-w2Q2K-AProjQ8-SExpQ8-OutQ8-chat-v2-imatrix.gguf; flags="" ;;
         *) echo "Usage: just ask <deepseek|glm> \"prompt\""; exit 1 ;;
     esac
@@ -48,9 +48,11 @@ docs:
       Never scp sources onto gpu1 — that is how its tree silently diverged once.
 
     MODELS  (gpu1:~/models, kept outside the checkout so git clean cannot eat 447 GB)
-      deepseek   DeepSeek-V4-Flash-IQ2XXS-...gguf   87 GB, resident,  ~20 tok/s
-      glm        GLM-5.2-UD-Q2_K_RoutedQ2K.gguf    262 GB, streaming, ~0.25 tok/s
+      deepseek   DeepSeek-V4-Flash-IQ2XXS-...gguf    87 GB, resident,  ~20 tok/s
+      glm        GLM-5.2-UD-IQ2_XXS_...blk78Q2K     211 GB, streaming, ~0.49 tok/s
       ds4flash.gguf in the repo root is a symlink whose name lies — pass -m explicitly.
+      The deepseek GGUF is the superseded pre-0731 checkpoint; see CLAUDE.md for the
+      upgrade (Terminal-Bench 2.1 61.8 -> 82.7, plus DSpark speculative decoding).
 
     ALWAYS set DS4_CUDA_WEIGHT_CACHE_LIMIT_GB. The CUDA weight cache defaults to
     unbounded and on unified memory grows into system RAM until the host wedges and
