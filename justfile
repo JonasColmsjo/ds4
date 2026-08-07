@@ -34,6 +34,10 @@ models *args:
 gguf-arch *args:
     python3 scripts/gguf-arch.py {{args}}
 
+# Run the ds4-server on gpu1 as a detached daemon: just serve [start|stop|status] [deepseek|glm] [PORT]
+serve *args:
+    python3 scripts/ds4_serve.py {{args}}
+
 # Full usage reference
 docs:
     #!/usr/bin/env bash

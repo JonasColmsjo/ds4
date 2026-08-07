@@ -13,6 +13,30 @@ Models live in **`~/models/`**, not in the repo. Pass `-m` with a full path — 
 `ds4flash.gguf` symlink in the repo root is named for DeepSeek V4 **Flash** but points at
 whatever was downloaded last, so it lies.
 
+### Run it as a daemon
+
+```bash
+just serve start deepseek 8000    # launch the 0731 Flash on port 8000
+just serve status                 # is it alive, on which port?
+just serve stop                   # SIGTERM, then SIGKILL after 1 s
+just serve start glm 8000         # the streaming GLM, same port
+just serve                        # default: start deepseek on 8000
+```
+
+The target ssh's into gpu1 and launches ds4-server under `nohup setsid`, with stdin from
+`/dev/null` and both stdout and stderr redirected to `~/ds4-server.log` on gpu1. The pid
+is written to `~/ds4-server.pid`, so `just serve stop` is a clean kill by pid rather than
+a `pkill` that could catch the wrong process. `start` waits two seconds and re-checks the
+pid before reporting success; if the server crashed it prints the last 20 log lines.
+
+`start deepseek` automatically enables `--dspark`/`--mtp` if the DSpark support GGUF is
+present, and falls back to plain 0731 otherwise with a printed warning. `start glm` passes
+`--ssd-streaming --ssd-streaming-cache-experts 30GB` regardless.
+
+Run `just serve stop` before re-running `start` — it refuses to launch while a pid file
+points at a live process. The ds4-server itself also holds an instance lock; trying to
+launch a second one exits immediately with "another ds4 process is already running".
+
 ### GLM 5.2 (211 GB, streamed)
 
 ```bash
@@ -199,6 +223,17 @@ declare `context_length = 1048576`, for instance, while a published card adverti
 which turns out to be a recommended maximum *output* length, not a context window.
 
 ## Notes
+
+- The `just serve` daemon assumes `gpu1` is reachable over ssh with a key from
+  `~/.ssh/config`. See CLAUDE.md for the ssh setup.
+- Pid and log files live in `gpu1:~/` and survive reboots of the laptop, but not of
+  gpu1. If gpu1 reboots, `just serve status` will report "not running"; the pid file will
+  need to be cleared before `start` will accept it again (`just serve stop` does this).
+- `start` honours the same `--port` semantics as `ds4-server`. Pick a different port
+  (e.g. `just serve start deepseek 8010`) if 8000 is already taken; vLLM on gpu1 uses
+  8050 by default.
+
+
 
 - **Port 8000** is free as of 2026-08-06 (the python service that held it is gone). Use
   `--port 8010` if something else takes it.
