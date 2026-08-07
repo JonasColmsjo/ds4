@@ -21,7 +21,7 @@ ask model prompt:
     set -euo pipefail
     case "{{model}}" in
         glm)      m=~/models/GLM-5.2-UD-IQ2_XXS_RoutedIQ2XXS_blk78Q2K.gguf; flags="--ssd-streaming --ssd-streaming-cache-experts 30GB" ;;
-        deepseek) m=~/models/DeepSeek-V4-Flash-IQ2XXS-w2Q2K-AProjQ8-SExpQ8-OutQ8-chat-v2-imatrix.gguf; flags="" ;;
+        deepseek) m=~/models/DeepSeek-V4-Flash-IQ2XXS-w2Q2K-AProjQ8-SExpQ8-OutQ8-chat-v2-imatrix-0731.gguf; flags="" ;;
         *) echo "Usage: just ask <deepseek|glm> \"prompt\""; exit 1 ;;
     esac
     ssh gpu1 "cd ~/repos/ds4 && DS4_CUDA_WEIGHT_CACHE_LIMIT_GB=24 ./ds4-agent -m $m $flags -c 8192 --temp 0 --non-interactive -p '{{prompt}}'"

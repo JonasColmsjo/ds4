@@ -46,12 +46,15 @@ expert cache 25.35 + prefill reserve 4.64), 83 GB still free, `/v1/models` repor
 
 ### DeepSeek V4 Flash (87 GB, resident — the fast one)
 
-> **gpu1 is on the superseded pre-0731 checkpoint. Verified 2026-08-06 with
-> `just models`.** See "Checking for model updates" below for the upgrade.
+> **Status 2026-08-07.** `just models` reports the 0731 GGUF as `[CURRENT]` and the
+> pre-0731 file as `[SUPERSEDED]`. Both still sit in `~/models/`; nothing has been
+> deleted. The DeepSeek command line above points at 0731; `just ask deepseek` is also
+> updated. DSpark support GGUF (`DS4F_DSPARK_FILE`) is still missing — see
+> "Checking for model updates" below to install it and enable speculative decoding.
 
 ```bash
 cd ~/repos/ds4 && DS4_CUDA_WEIGHT_CACHE_LIMIT_GB=48 ./ds4-server \
-    -m ~/models/DeepSeek-V4-Flash-IQ2XXS-w2Q2K-AProjQ8-SExpQ8-OutQ8-chat-v2-imatrix.gguf \
+    -m ~/models/DeepSeek-V4-Flash-IQ2XXS-w2Q2K-AProjQ8-SExpQ8-OutQ8-chat-v2-imatrix-0731.gguf \
     --ctx 100000 --kv-disk-dir /tmp/ds4-kv --kv-disk-space-mb 8192 \
     --host 0.0.0.0 --port 8000
 ```
@@ -84,14 +87,15 @@ second GB10 would not accelerate anything served from this file.
 
 ### Checking for model updates
 
-**Answer as of 2026-08-06: no, gpu1 does not have the latest Flash GGUF.**
-`~/models/` holds `DeepSeek-V4-Flash-IQ2XXS-w2Q2K-AProjQ8-SExpQ8-OutQ8-chat-v2-imatrix.gguf`
-with **no `-0731` suffix**. Upstream commit `ae504c9` (2026-08-04 12:26) renamed that exact
-file to the `-0731` variant; our copy was fetched at 10:53, about 1.5 h earlier. Both names
-still exist in `antirez/deepseek-v4-gguf`, so nothing 404'd and nothing warned us.
+`just models` answers three questions at once: do gpu1's files match what
+`download_model.sh` expects, which canonical files are still missing, and — with
+`--remote` — whether Hugging Face has gained a checkpoint the tree doesn't reference.
+Exit status is **1** when anything is stale or missing, so it scripts cleanly.
 
-On DeepSeek's own numbers 0731 moves **Terminal-Bench 2.1 from 61.8 to 82.7** — the single
-largest capability change available to this box, and it costs a download.
+**Status 2026-08-07.** The 0731 Flash GGUF is downloaded and `[CURRENT]`; the pre-0731
+file is still there as `[SUPERSEDED]`. DSpark support GGUF is still missing — that is the
+only outstanding fix. Run `just models` after every upstream rebase; filename drift is
+silent, since the old GGUF keeps loading and serving perfectly and just is an older model.
 
 ### What the upgrade actually buys
 
@@ -159,13 +163,26 @@ expected to hold is `--want` (default: Flash q2, DSpark, GLM IQ2_XXS).
 
 ### Apply the upgrade
 
+For the Flash main quant (81 GB; gpu1 already has it):
+
 ```bash
-ssh gpu1 'cd ~/repos/ds4 && git pull --ff-only && DS4_GGUF_DIR=~/models ./download_model.sh ds4f-q2 && DS4_GGUF_DIR=~/models ./download_model.sh ds4f-dspark'
+ssh gpu1 'cd ~/repos/ds4 && git pull --ff-only && DS4_GGUF_DIR=~/models ./download_model.sh ds4f-q2'
 ```
 
-81 GB + ~6 GB against 505 GB free. Then update the `-m` paths above and in the justfile,
-and re-run `just models` to confirm. Keep or delete the old GGUF deliberately — nothing
-removes it for you, and `just ask deepseek` still points at it until you change it.
+For the DSpark support GGUF (~6 GB; still missing on gpu1):
+
+```bash
+ssh gpu1 'cd ~/repos/ds4 && git pull --ff-only && DS4_GGUF_DIR=~/models ./download_model.sh ds4f-dspark'
+```
+
+`just models` prints exactly the `download_model.sh` lines needed for whichever files are
+missing, so prefer that to memorising these targets. Then update the `-m` paths above and
+in the justfile (already done as of 2026-08-07), and re-run `just models` to confirm.
+
+Keep or delete the superseded GGUF deliberately — nothing removes it for you. It still
+loads and serves perfectly; it just is the older preview. If you keep it as a rollback,
+note that `--mtp` and `--dspark` will reject it explicitly (the support file is
+checkpoint-specific).
 
 ### Inspecting a GGUF
 

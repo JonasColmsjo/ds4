@@ -148,11 +148,20 @@ def main():
             print(f"  [CURRENT] {name}")
         elif matches:
             var, want, want_stamp = matches[0]
+            # If we already hold the canonical checkpoint, the un-stamped file is just
+            # leftover; do not pretend it needs fixing.
+            have_canonical = any(n == want for n in local)
             have = stamp or "none"
-            print(f"  [STALE]   {name}")
-            print(f"            checkpoint {have} -> canonical is {want_stamp} ({var})")
-            print(f"            want: {want}")
-            stale.append((name, want, var))
+            label = "[SUPERSEDED]" if have_canonical else "[STALE]   "
+            print(f"  {label} {name}")
+            if not have_canonical:
+                print(f"            checkpoint {have} -> canonical is "
+                      f"{want_stamp} ({var})")
+                print(f"            want: {want}")
+                stale.append((name, want, var))
+            else:
+                print(f"            canonical {want_stamp} is also present; "
+                      "safe to delete the old file when ready")
         else:
             print(f"  [UNKNOWN] {name}")
             print("            not referenced by download_model.sh (removed upstream?)")
@@ -167,7 +176,17 @@ def main():
     if stale or missing:
         print("\nto fix, on the host:\n")
         print("  cd ~/repos/ds4 && git pull --ff-only")
+        seen = set()
         for _, _, var in stale:
+            if var in seen:
+                continue
+            seen.add(var)
+            target = var.lower().replace("_file", "").replace("_", "-")
+            print(f"  DS4_GGUF_DIR=~/models ./download_model.sh {target}")
+        for var in [v for v, _ in missing]:
+            if var in seen:
+                continue
+            seen.add(var)
             target = var.lower().replace("_file", "").replace("_", "-")
             print(f"  DS4_GGUF_DIR=~/models ./download_model.sh {target}")
         print("\n  then update the -m paths in SERVING.md and the justfile.")
