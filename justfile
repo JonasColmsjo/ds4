@@ -33,6 +33,7 @@ gguf-arch *args:
     python3 scripts/gguf-arch.py {{args}}
 
 # Run the ds4-server on gpu1 as a detached daemon: just serve [start|stop|status] [deepseek|glm] [PORT]
+# DeepSeek auto-enables DSpark speculative decoding if the support GGUF is present on gpu1.
 serve *args:
     python3 scripts/ds4_serve.py {{args}}
 
@@ -69,6 +70,12 @@ docs:
       just gguf-arch F.gguf    architecture from a GGUF header (experts, ctx, dims)
       Exit 1 from `just models` means something is stale or missing. Run it after
       every upstream rebase — checkpoint renames are how the drift happened before.
+
+      just serve start deepseek
+                               if gpu1 has the DSpark support GGUF, this
+                               automatically adds --mtp/--dspark and keeps
+                               the DeepSeek server on the DSpark-aware
+                               memory settings from scripts/ds4_serve.py
 
     CHECK  (model safety: run after every download or upstream rebase, and
             before trusting a new checkpoint with agent/tool access)
