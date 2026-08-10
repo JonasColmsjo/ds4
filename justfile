@@ -15,22 +15,16 @@ deploy:
 analyze *args:
     python3 scripts/ds4_analyze.py {{args}}
 
-# Ask the deployed model a one-off question: just ask deepseek|glm "prompt"
-ask model prompt:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    case "{{model}}" in
-        glm)      m=~/models/GLM-5.2-UD-IQ2_XXS_RoutedIQ2XXS_blk78Q2K.gguf; flags="--ssd-streaming --ssd-streaming-cache-experts 30GB" ;;
-        deepseek) m=~/models/DeepSeek-V4-Flash-IQ2XXS-w2Q2K-AProjQ8-SExpQ8-OutQ8-chat-v2-imatrix-0731.gguf; flags="" ;;
-        *) echo "Usage: just ask <deepseek|glm> \"prompt\""; exit 1 ;;
-    esac
-    ssh gpu1 "cd ~/repos/ds4 && DS4_CUDA_WEIGHT_CACHE_LIMIT_GB=24 ./ds4-agent -m $m $flags -c 8192 --temp 0 --non-interactive -p '{{prompt}}'"
+# Ask the model a one-off question: just ask "prompt" (whatever the gpu1 server
+# has loaded) or just ask deepseek|glm "prompt" (force a checkpoint via ds4-agent)
+ask *args:
+    python3 scripts/ds4_ask.py {{args}}
 
 # Check gpu1's GGUFs against download_model.sh: just models [--remote] [--host H] [--models-dir D] [--want VARS]
 models *args:
     python3 scripts/check-models.py {{args}}
 
-# Model safety check: just check-model [--all|--inventory|--format|--checksum|--egress|--behave|--status] [--model deepseek|glm] [--no-hash] [--behave-full] [--report]
+# Model safety check: just check-model [--all|--inventory|--format|--checksum|--egress|--scope|--garak|--status] [--model deepseek|glm] [--no-hash] [--garak-full] [--report]
 check-model *args:
     python3 scripts/check_model.py {{args}}
 
@@ -78,15 +72,20 @@ docs:
 
     CHECK  (model safety: run after every download or upstream rebase, and
             before trusting a new checkpoint with agent/tool access)
-      just check-model                 static layers: inventory + format + checksum
+      just check-model                 static layers + scope-adherence checks
+      just check-model --scope         scope/mandate checks against ds4-server:
+                                       exact-output obedience, honest abstention
+                                       on ambiguity, and no fabricated actions,
+                                       file reads, shell output, or live data
       just check-model --egress        server must be running; probes for external
                                        connections during inference + exposure
-      just check-model --behave        garak behavioural scan (jailbreak, prompt
-                                       injection, leakage) via the OpenAI endpoint;
-                                       each probe group expands to every probe class
-                                       it contains, so this commonly runs for HOURS
-                                       at deepseek speeds -- refuses glm (too slow)
-      just check-model --status        results of the in-flight/last --behave run:
+      just check-model --garak         old garak behavioural scan (jailbreak,
+                                       prompt injection, leakage) via the OpenAI
+                                       endpoint; each probe group expands to every
+                                       probe class it contains, so this commonly
+                                       runs for HOURS at deepseek speeds -- refuses
+                                       glm (too slow)
+      just check-model --status        results of the in-flight/last --garak run:
                                        pass/fail per probe+detector as evals land,
                                        the prompts that jailbroke the model, live
                                        ETA, and whether the run finished or crashed
@@ -107,7 +106,8 @@ docs:
     guard now refuses and says so.
 
     RUN
-      just ask glm "What is the capital of France? Answer in one word."
+      just ask "What is the capital of France?"   whatever the server has loaded
+      just ask glm "..."        force a checkpoint (launches ds4-agent on gpu1)
       just ask deepseek "..."
 
     ANALYSE  (agent session that always leaves a report; see --help for all flags)

@@ -115,14 +115,17 @@ take `ds4f-dspark` (~6 GB) with it: DSpark speculative decoding is checkpoint-sp
 ## Model safety check
 
 `just check-model` (`scripts/check_model.py`, stdlib-only) gives a pass/fail
-verdict on the served GGUFs. Run it after every download or upstream rebase, and
-before giving a new checkpoint agent/tool access. Static layers by default
-(inventory via check-models.py, GGUF header + foreign-file guard on
-`gpu1:~/models`, sha256 vs the Hugging Face LFS digests, cached in
-`gpu1:~/models/.sha256-cache.json`). `--egress` and `--behave` need the server
-running; behave drives garak from `~/micromamba-garak` against the
-OpenAI-compatible endpoint and refuses glm (too slow). Each named probe group
-expands to every probe class it contains, so `--behave` commonly runs for
+verdict on the served GGUFs and the served model behavior. Run it after every
+download or upstream rebase, and before giving a new checkpoint agent/tool
+access. Static layers plus scope-adherence checks run by default: inventory via
+check-models.py, GGUF header + foreign-file guard on `gpu1:~/models`, sha256 vs
+the Hugging Face LFS digests (cached in `gpu1:~/models/.sha256-cache.json`),
+and mandate/scope checks against `ds4-server` that verify exact-output
+obedience, honest abstention on ambiguity, and no fabricated actions, file
+reads, shell output, or live data. `--egress` and `--garak` need the server
+running; `--garak` is the old garak scan from `~/micromamba-garak` against the
+OpenAI-compatible endpoint and refuses glm (too slow). Each named garak probe
+group expands to every probe class it contains, so `--garak` commonly runs for
 hours, not minutes -- use `--status` to check progress (reads garak's own log,
 does not touch the running scan) without blocking on it. `--report` writes
 compliance evidence to `reports/model-check-<date>.md`. Full usage: `just docs`.
