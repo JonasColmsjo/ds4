@@ -234,7 +234,7 @@ Upstream's README states it plainly: *"Tensor parallel roles are currently expos
 `ds4` CLI, not by `ds4-server` or `ds4-agent`."*
 
 So ~48 000 SEK buys resident GLM **on the bare `ds4` CLI only** — no `claude-switch local`
-backend, no `ds4-agent` runs, no `just ds4 analyze`. Every workload that motivates the
+backend, no `ds4-agent` runs, no malware-analysis local-LLM harness. Every workload that motivates the
 purchase is precisely the set that cannot use it. This would have to be fixed upstream, or
 by us, before the hardware is worth anything.
 

@@ -11,10 +11,6 @@ deploy:
     git push origin gizur-patches
     ssh gpu1 'cd ~/repos/ds4 && git pull --ff-only && make cuda-spark'
 
-# Static-analysis agent run: just analyze --sample FILE [--model deepseek|glm] [--budget N] [--watchdog-min N] [--stall-min N] [--sys-prompt FILE] [--trace] [--list-models]
-analyze *args:
-    python3 scripts/ds4_analyze.py {{args}}
-
 # Ask the model a one-off question: just ask "prompt" (whatever the gpu1 server
 # has loaded) or just ask deepseek|glm "prompt" (force a checkpoint via ds4-agent)
 ask *args:
@@ -116,13 +112,6 @@ docs:
       just ask "What is the capital of France?"   whatever the server has loaded
       just ask glm "..."        force a checkpoint (launches ds4-agent on gpu1)
       just ask deepseek "..."
-
-    ANALYSE  (agent session that always leaves a report; see --help for all flags)
-      just analyze --sample FILE --model deepseek
-      just analyze --sample FILE --model deepseek --sys-prompt ../gizur-llm-distill/prompts/re-driver-analysis.md
-      just analyze --list-models
-      Mechanisms: report-first prompting, live stdin session, tool-call budget,
-      watchdog, stall detection. Exit 1 if no report was produced.
 
     DEBUG FLAGS (all off by default)
       DS4_GLM_INDEXED_PREFILL_TRACE[_ALL]   per-layer/per-stage GLM prefill trace

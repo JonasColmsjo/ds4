@@ -180,7 +180,7 @@ Upstream's README concurs: *"Tensor parallel roles are currently exposed by the 
 not by `ds4-server` or `ds4-agent`."*
 
 **This is why a second GB10 is not worth buying.** Every workload that motivates it —
-`claude-switch local`, `ds4-agent` runs, `just ds4 analyze` — runs in a binary that cannot
+`claude-switch local`, `ds4-agent` runs, and the malware-analysis local-LLM harness — runs in a binary that cannot
 address a second machine. Grep before assuming a flag in the README applies to all four
 binaries; `--dspark`/`--mtp`, by contrast, *are* wired into all of them.
 
@@ -270,8 +270,8 @@ Observed with the 2-bit IQ2_XXS quant: the model announces a command, enters the
 tool-call state and never emits the closing token. The agent decodes at 90% GPU
 indefinitely — no output, never idle, so a queued stdin turn can never be applied.
 There is no turn cap and no repetition-penalty / temperature flag to escape it.
-`gizur-host-setup/scripts/ds4_analyze.py` works around this with an external stall
-detector (`--stall-min`).
+The malware-analysis local-LLM harness now works around this with an external stall
+detector (`--stall-min`); see `gizur-csec-malware/local-llm/scripts/ds4_analyze.py`.
 
 ## Headless protocol (used by our tooling)
 
@@ -375,7 +375,7 @@ above). Two free fixes come first: the 0731 checkpoint, and a much larger GLM ex
 
 ## Related
 
-- `gizur-host-setup/scripts/ds4_analyze.py` — session runner with report-first prompting,
-  tool-call budget, watchdog and stall detection (`just ds4 analyze`)
+- `gizur-csec-malware/local-llm/scripts/ds4_analyze.py` — session runner with
+  report-first prompting, tool-call budget, watchdog and stall detection
 - `gizur-llm-distill/prompts/re-driver-analysis.md` — distilled RE procedure passed via `-sys`
 - `gizur-host-setup/CLAUDE.md` — gpu1 operational notes (residency, sandboxing, throughput)
