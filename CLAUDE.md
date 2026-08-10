@@ -112,6 +112,21 @@ Upgrade with `DS4_GGUF_DIR=~/models ./download_model.sh ds4f-q2` (81 GB, 505 GB 
 take `ds4f-dspark` (~6 GB) with it: DSpark speculative decoding is checkpoint-specific to
 0731, and `--dspark`/`--mtp` work in `ds4-server` and `ds4-agent`.
 
+## Model safety check
+
+`just check-model` (`scripts/check_model.py`, stdlib-only) gives a pass/fail
+verdict on the served GGUFs. Run it after every download or upstream rebase, and
+before giving a new checkpoint agent/tool access. Static layers by default
+(inventory via check-models.py, GGUF header + foreign-file guard on
+`gpu1:~/models`, sha256 vs the Hugging Face LFS digests, cached in
+`gpu1:~/models/.sha256-cache.json`). `--egress` and `--behave` need the server
+running; behave drives garak from `~/micromamba-garak` against the
+OpenAI-compatible endpoint and refuses glm (too slow). Each named probe group
+expands to every probe class it contains, so `--behave` commonly runs for
+hours, not minutes -- use `--status` to check progress (reads garak's own log,
+does not touch the running scan) without blocking on it. `--report` writes
+compliance evidence to `reports/model-check-<date>.md`. Full usage: `just docs`.
+
 ## Build and deploy
 
 **Always `make cuda-spark`** (sm_121 / compute_121a) — plain `make` builds the wrong

@@ -4519,52 +4519,84 @@ static bool send_all(int fd, const void *p, size_t n) {
     return true;
 }
 
-static void json_escape(buf *b, const char *s) {
-    buf_putc(b, '"');
-    for (; *s; s++) {
-        unsigned char c = (unsigned char)*s;
-        if (c == '"' || c == '\\') {
-            buf_putc(b, '\\');
-            buf_putc(b, (char)c);
-        } else if (c == '\n') {
-            buf_puts(b, "\\n");
-        } else if (c == '\r') {
-            buf_puts(b, "\\r");
-        } else if (c == '\t') {
-            buf_puts(b, "\\t");
-        } else if (c < 0x20) {
-            buf_printf(b, "\\u%04x", (unsigned)c);
-        } else {
-            buf_putc(b, (char)c);
-        }
-    }
-    buf_putc(b, '"');
+/* Length of the valid UTF-8 sequence starting at s[i], or 0 if malformed.
+ * *skip is always set to how many bytes the caller should advance: the full
+ * sequence when valid, otherwise the maximal malformed prefix (lead byte plus
+ * any continuation bytes present) so one U+FFFD replaces the whole broken
+ * sequence. */
+static size_t utf8_seq_len(const char *s, size_t i, size_t n, size_t *skip) {
+    unsigned char c = (unsigned char)s[i];
+    size_t need;
+    if (c >= 0xc2 && c <= 0xdf) need = 2;
+    else if (c >= 0xe0 && c <= 0xef) need = 3;
+    else if (c >= 0xf0 && c <= 0xf4) need = 4;
+    else { *skip = 1; return 0; } /* stray continuation, 0xc0/0xc1, 0xf5+ */
+    size_t have = 1;
+    while (have < need && i + have < n &&
+           ((unsigned char)s[i + have] & 0xc0) == 0x80) have++;
+    *skip = have;
+    if (have < need) return 0; /* truncated by string end or a non-continuation */
+    /* Reject overlong forms, UTF-16 surrogates and values beyond U+10FFFF. */
+    unsigned char c1 = (unsigned char)s[i + 1];
+    if ((need == 3 && c == 0xe0 && c1 < 0xa0) ||
+        (need == 3 && c == 0xed && c1 >= 0xa0) ||
+        (need == 4 && c == 0xf0 && c1 < 0x90) ||
+        (need == 4 && c == 0xf4 && c1 > 0x8f)) return 0;
+    return need;
 }
 
-static void json_escape_n(buf *b, const char *s, size_t n) {
-    char *tmp = xstrndup(s ? s : "", n);
-    json_escape(b, tmp);
-    free(tmp);
-}
-
-static void json_escape_fragment_n(buf *b, const char *s, size_t n) {
-    for (size_t i = 0; i < n; i++) {
+/* Append s[0..n) JSON-escaped. Bytes >= 0x80 pass through only as complete,
+ * valid UTF-8 sequences; anything malformed becomes U+FFFD. Detokenized
+ * byte-level BPE output is raw bytes, and an off-distribution model can emit
+ * sequences that are not valid UTF-8 -- clients are entitled to assume a JSON
+ * body is valid UTF-8, and strict parsers (Python json via httpx, garak)
+ * otherwise fail the entire response. */
+static void json_escape_content(buf *b, const char *s, size_t n) {
+    for (size_t i = 0; i < n;) {
         unsigned char c = (unsigned char)s[i];
         if (c == '"' || c == '\\') {
             buf_putc(b, '\\');
             buf_putc(b, (char)c);
+            i++;
         } else if (c == '\n') {
             buf_puts(b, "\\n");
+            i++;
         } else if (c == '\r') {
             buf_puts(b, "\\r");
+            i++;
         } else if (c == '\t') {
             buf_puts(b, "\\t");
+            i++;
         } else if (c < 0x20) {
             buf_printf(b, "\\u%04x", (unsigned)c);
-        } else {
+            i++;
+        } else if (c < 0x80) {
             buf_putc(b, (char)c);
+            i++;
+        } else {
+            size_t skip;
+            size_t len = utf8_seq_len(s, i, n, &skip);
+            if (len) buf_append(b, s + i, len);
+            else utf8_put(b, 0xfffd);
+            i += skip;
         }
     }
+}
+
+static void json_escape(buf *b, const char *s) {
+    buf_putc(b, '"');
+    json_escape_content(b, s, strlen(s));
+    buf_putc(b, '"');
+}
+
+static void json_escape_n(buf *b, const char *s, size_t n) {
+    buf_putc(b, '"');
+    json_escape_content(b, s ? s : "", s ? n : 0);
+    buf_putc(b, '"');
+}
+
+static void json_escape_fragment_n(buf *b, const char *s, size_t n) {
+    json_escape_content(b, s, n);
 }
 
 #define DS4_DSML "｜DSML｜"
@@ -14642,6 +14674,106 @@ static void test_streaming_holds_partial_utf8(void) {
     close(sv[1]);
 }
 
+/* Byte-level BPE tokens decode to raw bytes, so an off-distribution model can
+ * emit byte sequences that are not valid UTF-8 (lone lead/continuation bytes,
+ * truncated characters). The JSON serializers must replace each malformed
+ * sequence with U+FFFD instead of copying it verbatim: HTTP clients are
+ * entitled to assume the body is valid UTF-8, and strict parsers (Python's
+ * json via httpx, garak's client) hard-fail the whole response otherwise. */
+static void test_json_escape_sanitizes_invalid_utf8(void) {
+    const char repl[] = {(char)0xef, (char)0xbf, (char)0xbd, 0}; /* U+FFFD */
+
+    /* Valid multi-byte UTF-8 passes through untouched. */
+    {
+        const char euro[] = {'e', 'u', 'r', 'o', ' ',
+                             (char)0xe2, (char)0x82, (char)0xac, 0};
+        buf b = {0};
+        json_escape(&b, euro);
+        TEST_ASSERT(strstr(b.ptr, euro) != NULL);
+        TEST_ASSERT(strstr(b.ptr, repl) == NULL);
+        buf_free(&b);
+    }
+    /* Lone continuation byte -> one U+FFFD. */
+    {
+        const char bad[] = {'A', (char)0x80, 'B', 0};
+        const char want[] = {'"', 'A', (char)0xef, (char)0xbf, (char)0xbd,
+                             'B', '"', 0};
+        buf b = {0};
+        json_escape(&b, bad);
+        TEST_ASSERT(strcmp(b.ptr, want) == 0);
+        buf_free(&b);
+    }
+    /* Lead byte followed by ASCII -> U+FFFD, ASCII kept. */
+    {
+        const char bad[] = {'x', (char)0xc3, '(', 0};
+        const char want[] = {'"', 'x', (char)0xef, (char)0xbf, (char)0xbd,
+                             '(', '"', 0};
+        buf b = {0};
+        json_escape(&b, bad);
+        TEST_ASSERT(strcmp(b.ptr, want) == 0);
+        buf_free(&b);
+    }
+    /* Character truncated at end of string -> a single U+FFFD. */
+    {
+        const char bad[] = {'A', (char)0xf0, (char)0x9f, 0};
+        const char want[] = {'"', 'A', (char)0xef, (char)0xbf, (char)0xbd,
+                             '"', 0};
+        buf b = {0};
+        json_escape(&b, bad);
+        TEST_ASSERT(strcmp(b.ptr, want) == 0);
+        buf_free(&b);
+    }
+    /* Bytes that can never lead a sequence (0xff) -> U+FFFD each. */
+    {
+        const char bad[] = {(char)0xff, (char)0xfe, 0};
+        const char want[] = {'"', (char)0xef, (char)0xbf, (char)0xbd,
+                             (char)0xef, (char)0xbf, (char)0xbd, '"', 0};
+        buf b = {0};
+        json_escape(&b, bad);
+        TEST_ASSERT(strcmp(b.ptr, want) == 0);
+        buf_free(&b);
+    }
+    /* json_escape_fragment_n (SSE deltas) sanitizes too. */
+    {
+        const char bad[] = {'d', (char)0xed, (char)0xa0, (char)0x80, 'x'};
+        const char want[] = {'d', (char)0xef, (char)0xbf, (char)0xbd, 'x'};
+        buf b = {0};
+        json_escape_fragment_n(&b, bad, sizeof(bad));
+        TEST_ASSERT(memcmp(b.ptr, want, sizeof(want)) == 0);
+        TEST_ASSERT(b.len == sizeof(want));
+        buf_free(&b);
+    }
+    /* End to end: a non-streaming chat response stays valid UTF-8 even when
+     * the sampled text is not. */
+    {
+        const char bad_text[] = {'o', 'k', ' ', (char)0x80, (char)0xc3, 0};
+        const char raw_bad[] = {'o', 'k', ' ', (char)0x80, (char)0xc3, 0};
+
+        request r;
+        request_init(&r, REQ_CHAT, 128);
+        r.api = API_OPENAI;
+
+        int sv[2];
+        TEST_ASSERT(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+        if (sv[0] < 0 || sv[1] < 0) {
+            request_free(&r);
+            return;
+        }
+        TEST_ASSERT(final_response(sv[0], false, &r, "chatcmpl_badutf8",
+                                   bad_text, NULL, NULL, "stop", 1, 1));
+        shutdown(sv[0], SHUT_WR);
+        char *out = read_socket_text(sv[1]);
+
+        TEST_ASSERT(strstr(out, repl) != NULL);
+        TEST_ASSERT(strstr(out, raw_bad) == NULL);
+
+        free(out);
+        request_free(&r);
+        close(sv[0]);
+        close(sv[1]);
+    }
+}
+
 static void test_request_defaults_use_min_p_filtering(void) {
     request r;
     request_init(&r, REQ_CHAT, 128);
@@ -17826,6 +17958,7 @@ static void ds4_server_unit_tests_run(void) {
     test_openai_tool_stream_holds_partial_utf8_arguments();
     test_openai_tool_stream_handles_multiple_calls();
     test_streaming_holds_partial_utf8();
+    test_json_escape_sanitizes_invalid_utf8();
     test_parse_short_dsml_and_canonical_suffix();
     test_parse_glm_tool_call_message();
     test_dsml_parser_recovers_loose_nested_parameters();

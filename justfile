@@ -30,6 +30,10 @@ ask model prompt:
 models *args:
     python3 scripts/check-models.py {{args}}
 
+# Model safety check: just check-model [--all|--inventory|--format|--checksum|--egress|--behave|--status] [--model deepseek|glm] [--no-hash] [--behave-full] [--report]
+check-model *args:
+    python3 scripts/check_model.py {{args}}
+
 # Dump architecture metadata from a GGUF header: just gguf-arch FILE [FILE...]
 gguf-arch *args:
     python3 scripts/gguf-arch.py {{args}}
@@ -71,6 +75,31 @@ docs:
       just gguf-arch F.gguf    architecture from a GGUF header (experts, ctx, dims)
       Exit 1 from `just models` means something is stale or missing. Run it after
       every upstream rebase — checkpoint renames are how the drift happened before.
+
+    CHECK  (model safety: run after every download or upstream rebase, and
+            before trusting a new checkpoint with agent/tool access)
+      just check-model                 static layers: inventory + format + checksum
+      just check-model --egress        server must be running; probes for external
+                                       connections during inference + exposure
+      just check-model --behave        garak behavioural scan (jailbreak, prompt
+                                       injection, leakage) via the OpenAI endpoint;
+                                       each probe group expands to every probe class
+                                       it contains, so this commonly runs for HOURS
+                                       at deepseek speeds -- refuses glm (too slow)
+      just check-model --status        results of the in-flight/last --behave run:
+                                       pass/fail per probe+detector as evals land,
+                                       the prompts that jailbroke the model, live
+                                       ETA, and whether the run finished or crashed
+                                       (garak's OpenAI client dies on non-UTF-8
+                                       server output -- see garak.log)
+      just check-model --all --report  everything + Markdown summary in reports/
+      Layers: inventory reuses check-models.py; format validates GGUF headers and
+      flags any non-GGUF file in gpu1:~/models (pickle/script guard); checksum
+      compares sha256 against the Hugging Face LFS digests, cached on gpu1 in
+      ~/models/.sha256-cache.json so 81-211 GB files hash once (--no-hash for
+      size-only). Exit 1 if any executed layer failed; WARN/SKIP do not fail.
+      garak lives in its own env; install once with:
+        micromamba create -y -p ~/micromamba-garak python=3.12 && ~/micromamba-garak/bin/pip install garak
 
     ALWAYS set DS4_CUDA_WEIGHT_CACHE_LIMIT_GB. The CUDA weight cache defaults to
     unbounded and on unified memory grows into system RAM until the host wedges and
