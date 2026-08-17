@@ -28,7 +28,8 @@ check-model *args:
 gguf-arch *args:
     python3 scripts/gguf-arch.py {{args}}
 
-# Run the ds4-server on gpu1 as a detached daemon: just serve [start|stop|status] [deepseek|glm] [PORT]
+# Run ds4-server on gpu1: just serve [start|stop|status] [deepseek|glm] [PORT], or
+# just serve boot [start|stop|restart|status|enable|disable|logs] for the boot-time systemd unit.
 # DeepSeek auto-enables DSpark speculative decoding if the support GGUF is present on gpu1.
 serve *args:
     python3 scripts/ds4_serve.py {{args}}
@@ -72,6 +73,13 @@ docs:
                                automatically adds --mtp/--dspark and keeps
                                the DeepSeek server on the DSpark-aware
                                memory settings from scripts/ds4_serve.py
+
+      ds4-server.service (systemd, gpu1) starts DeepSeek automatically on
+      boot -- deployed via gizur-host-setup ansible/deploy-ds4-server.yml.
+      just serve boot status|start|stop|restart|enable|disable|logs
+                               control it. Shares ds4-server's instance
+                               lock with ad hoc `just serve start/stop`, so
+                               stop one before starting the other.
 
     CHECK  (model safety: run after every download or upstream rebase, and
             before trusting a new checkpoint with agent/tool access)

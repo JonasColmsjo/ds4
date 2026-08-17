@@ -37,6 +37,37 @@ Run `just serve stop` before re-running `start` — it refuses to launch while a
 points at a live process. The ds4-server itself also holds an instance lock; trying to
 launch a second one exits immediately with "another ds4 process is already running".
 
+### Starting automatically on boot
+
+`just serve start` (above) is a manual, ad hoc daemon: `nohup setsid` plus a pid file in
+`~/`. It does **not** survive a reboot of gpu1 itself — confirmed 2026-08-17, when a power
+outage left gpu1 up but ds4-server not running until someone noticed.
+
+**`ds4-server.service`** (systemd, deployed by `gizur-host-setup`'s
+`ansible/deploy-ds4-server.yml`) is the fix: it starts DeepSeek V4 Flash 0731 (+ DSpark if
+present) on port 8000 whenever gpu1 boots, `After=network-online.target
+nvidia-persistenced.service`. `ExecStart` runs `scripts/ds4-server-launch.sh` (in this
+repo, deployed by `git pull` like everything else — the ansible playbook only installs the
+unit file) in the foreground; systemd is the supervisor instead of the nohup/pidfile
+scheme, and `Restart=on-failure` with a 3-in-300s start limit keeps a bad checkpoint from
+crash-looping forever.
+
+```bash
+just serve boot status              # is the boot service alive?
+just serve boot logs                # journalctl -u ds4-server
+```
+
+It shares ds4-server's instance lock with the manual daemon, so only one can run at a
+time. To switch to GLM temporarily:
+
+```bash
+just serve boot stop                # free the instance lock
+just serve start glm 8000           # ad hoc — will not survive the next reboot
+# ... when done:
+just serve stop
+just serve boot start               # back to the boot default (DeepSeek)
+```
+
 ### GLM 5.2 (211 GB, streamed)
 
 ```bash

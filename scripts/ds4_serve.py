@@ -11,10 +11,18 @@ Commands:
                      PORT is 8000 by default.
   stop               kill the running daemon by pid file on gpu1.
   status             print whether the daemon is alive and what port it owns.
+  boot ACTION        control ds4-server.service, the systemd unit that starts
+                     DeepSeek on boot (gizur-host-setup ansible/deploy-ds4-server.yml).
+                     ACTION is start|stop|restart|status|enable|disable|logs.
 
 Daemonisation strategy: ssh -f into gpu1, then `nohup setsid` with stdin from
 /dev/null and stdout/stderr to ~/ds4-server.log. The ssh process returns as
 soon as the server has actually started, so a broken launch is visible.
+This is for ad hoc model switching only; it does not survive a reboot of
+gpu1 itself, which is what `boot`/ds4-server.service is for. The two share
+ds4-server's own instance lock, so stop one before starting the other:
+`just serve boot stop` before `just serve start glm`, `just serve stop` then
+`just serve boot start` to hand back to the boot default.
 
 Pid file: ~/ds4-server.pid on gpu1.
 Log file: ~/ds4-server.log on gpu1.
@@ -131,6 +139,21 @@ def status():
     print(r.stdout.strip())
 
 
+def boot(action):
+    if action == "logs":
+        cmd = "journalctl -u ds4-server -n 50 --no-pager"
+    elif action == "status":
+        cmd = "sudo -n systemctl status ds4-server --no-pager"
+    else:
+        cmd = f"sudo -n systemctl {action} ds4-server"
+    r = ssh(cmd, check=False)
+    print(r.stdout.strip())
+    if r.stderr.strip():
+        print(r.stderr.strip(), file=sys.stderr)
+    if r.returncode != 0:
+        sys.exit(r.returncode)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -142,6 +165,8 @@ def main():
                    help="TCP port (default: 8000)")
     sub.add_parser("stop", help="kill the running daemon")
     sub.add_parser("status", help="show daemon state and listening port")
+    b = sub.add_parser("boot", help="control ds4-server.service (starts DeepSeek on boot)")
+    b.add_argument("action", choices=["start", "stop", "restart", "status", "enable", "disable", "logs"])
     args = ap.parse_args()
 
     if args.cmd == "start":
@@ -150,6 +175,8 @@ def main():
         stop()
     elif args.cmd == "status":
         status()
+    elif args.cmd == "boot":
+        boot(args.action)
 
 
 if __name__ == "__main__":

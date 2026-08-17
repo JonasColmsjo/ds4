@@ -357,6 +357,13 @@ evaluations — see `~/.claude/_ds4/sandbox-run.sh`.
 are mandatory rather than optional (`DS4_CUDA_WEIGHT_CACHE_LIMIT_GB`, `--ssd-streaming`
 for GLM) and why. Symlinked to `gpu1:~/LLM.md`, which is where it used to live.
 
+**gpu1 boots into DeepSeek automatically** via `ds4-server.service` (systemd), deployed by
+`gizur-host-setup/ansible/deploy-ds4-server.yml`. Added 2026-08-17 after a power outage
+left gpu1 up but ds4-server not running — the manual `just serve start` daemon (nohup +
+pidfile) does not survive a reboot of gpu1 itself; systemd does. See SERVING.md
+("Starting automatically on boot") for `just serve boot ...` and how it coexists with ad
+hoc model switching.
+
 ## Hardware decisions
 
 `GLM-5.2-RESIDENT-OPTIONS.md` — options for running GLM 5.2 resident rather than streamed
